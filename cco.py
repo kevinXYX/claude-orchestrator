@@ -7,8 +7,10 @@
   python cco.py roles [ROLE MODEL [EFFORT]]     e.g. roles coder opus high | roles vscode sonnet[1m]
   python cco.py ui [--port 8765] [--no-browser]
   python cco.py autostart [on|off]             start the dashboard when you sign in to Windows
+  python cco.py team seed|status               bot team demo: reset the fictional data / count the queued messages
 """
 import argparse
+import glob
 import hashlib
 import json
 import os
@@ -19,7 +21,8 @@ import subprocess
 import sys
 import time
 from collections import Counter, defaultdict
-from datetime import datetime, timedelta, timezone
+from contextlib import closing
+from datetime import date, datetime, timedelta, timezone
 
 REPO = os.path.dirname(os.path.abspath(__file__))
 CLAUDE = os.path.join(os.path.expanduser("~"), ".claude")
@@ -708,6 +711,94 @@ def report(args):
         print(f"    {money(cost):>7}  peak {peak // 1000:>4}k  {rs[0]['project'][-30:]:30s}  {session_title(cur, sid)[:60]}")
 
 
+# ---------------------------------------------------------------- bot team demo
+
+TEAM_RUNNING = ("planning", "executing", "running", "pausing")  # the same states as ui_server.RUNNING
+
+
+def team_db_path():
+    """The demo database: team.db in config.json, else CCO_TEAM_DB, else the default (same rule as ui_server.team_db)."""
+    from team import loan_crm
+    block = installed_config().get("team")
+    configured = block.get("db") if isinstance(block, dict) else ""
+    configured = configured.strip() if isinstance(configured, str) else ""
+    return os.path.expanduser(configured) if configured else str(loan_crm.db_path())
+
+
+def pid_alive(pid):
+    if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0:
+        return False
+    if os.name == "nt":  # os.kill(pid, 0) would terminate the process on Windows
+        out = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/NH", "/FO", "CSV"], capture_output=True, text=True).stdout
+        return f'"{pid}"' in out
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def running_team_run():
+    """Id of a bot team run that is still working, else None.
+
+    The dashboard knows its runs by their processes; another process can't, so this reads each run's meta.json and
+    checks that the claude process it recorded is still alive (a run left "executing" by a closed dashboard is not).
+    """
+    for path in glob.glob(os.path.join(ORCH, "runs", "*", "meta.json")):
+        try:
+            meta = read_json(path, None)
+        except (OSError, ValueError):
+            continue
+        if (isinstance(meta, dict) and meta.get("kind") == "team" and meta.get("status") in TEAM_RUNNING
+                and pid_alive(meta.get("pid"))):
+            return meta.get("id")
+    return None
+
+
+def team_trace(args):
+    from team import trace
+    run = getattr(args, "run", None)
+    if not run:
+        raise SystemExit("usage: python cco.py team trace <run id or run folder> [--out DIR]")
+    try:
+        got = trace.export(run, getattr(args, "out", None))
+    except trace.TraceError as exc:
+        raise SystemExit(str(exc))
+    counts = ", ".join(f"{n} {k}" for k, n in sorted(got["counts"].items()) if k != "events")
+    print(f"Run {got['run_id']}: {got['counts']['events']} events, {counts}")
+    print(f"trace:  {got['trace']}")
+    print(f"events: {got['events']}")
+
+
+def team_cmd(args):
+    if args.action == "trace":
+        return team_trace(args)
+    from team import loan_crm
+    db = team_db_path()
+    if args.action == "seed":
+        busy = running_team_run()
+        if busy:
+            raise SystemExit(f"A bot team run is still running ({busy}). Wait for it to finish or stop it in the dashboard, "
+                             "then run this again.")
+        with closing(loan_crm.connect(db)) as conn:
+            deals = loan_crm.seed(conn, date.today())
+        print(f"Demo data reset: {deals} deals, no messages, empty outbox.")
+        print(f"database: {db}")
+        return
+    if not os.path.exists(db):
+        print(f"No demo database yet at {db}. Run `python cco.py team seed` to create it.")
+        return
+    with closing(loan_crm.connect(db)) as conn:
+        counts = Counter(a["status"] for a in loan_crm.list_actions(conn))
+        deals = len(loan_crm.list_deals(conn))
+    print(f"database: {db}")
+    print(f"deals: {deals}")
+    for status in ("pending", "approved", "rejected", "sent"):
+        print(f"{status}: {counts[status]}")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -731,13 +822,17 @@ def main():
     p.add_argument("--no-browser", action="store_true")
     p = sub.add_parser("autostart", help="start the dashboard when you sign in to Windows")
     p.add_argument("state", nargs="?", choices=["on", "off"])
+    p = sub.add_parser("team", help="bot team demo: reset the fictional data, count the queued messages, or export a run trace")
+    p.add_argument("action", choices=["seed", "status", "trace"])
+    p.add_argument("run", nargs="?", help="trace: the run id, or the path of a run folder")
+    p.add_argument("--out", help="trace: folder for trace.md and events.sanitized.jsonl (default: trace-<run id> here)")
     args = ap.parse_args()
     if args.cmd == "ui":
         import ui_server
         ui_server.serve(args.port, not args.no_browser)
         return
     {"install": install, "uninstall": uninstall, "status": status, "report": report, "roles": roles_cmd,
-     "autostart": autostart_cmd}[args.cmd](args)
+     "autostart": autostart_cmd, "team": team_cmd}[args.cmd](args)
 
 
 if __name__ == "__main__":

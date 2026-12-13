@@ -78,6 +78,54 @@ Models: `opus`, `sonnet`, `haiku`, `fable`, `inherit` (same as the main thread),
    - **Quality, last 7 days** on the project page: the reviewers' PASS/FIX/ESCALATE verdicts and the coders' DONE/PARTIAL/BLOCKED reports. If the reviewer sends back 40% or more of the steps while the coder role isn't Opus, it suggests trying Opus for coders.
 3. **Weekly:** `python cco.py report` compares the last 7 days with the 7 before: totals, main-thread context, reloads after idle, limit hits, usage by agent and model, and quality signals.
 
+## Bot team mode (demo)
+
+A demo that shows a small team of bots working a fictional loan pipeline, with a person approving every message. All the data is made up: invented names, `@example.com` addresses and fake `0400 000 1xx` mobiles.
+
+**What it shows**
+- A Head of Staff bot runs a morning sweep and hands work to three specialist bots: `pipeline-checker`, `followup-writer` and `compliance-checker`.
+- Drafts that pass the compliance check go into an approval queue. You approve or reject each one in the dashboard.
+- The timeline lists every handoff, return, queued message, decision and send, with the time since the run started.
+- The cost of the run is shown against a budget cap.
+
+**How to run it**
+1. Open the dashboard and go to **Bot team**. Click **Run morning sweep**. It starts a headless run in `team/workspace` and creates the demo data first if there is none.
+2. Approve or reject each queued message. The Head of Staff waits for you, then sends only what you approved.
+3. **Reset demo data** in the same view, or `python cco.py team seed`, puts back the 8 fictional deals and clears the queue and the outbox. `seed` refuses while a team run is working. `python cco.py team status` shows how many messages are pending, approved, rejected and sent.
+
+**Where the rules live.** Change these files and save. The next run uses the new text. There is nothing to rebuild or redeploy.
+- `team/workspace/.claude/skills/head-of-staff/SKILL.md`: the Head of Staff's steps.
+- `team/workspace/.claude/agents/*.md`: each bot's job, tools and model.
+- `team/workspace/rules/sweep-rules.md` and `rules/message-rules.md`: when a deal needs action, and what a client message may say. The bots read these through the loan server each time they need them.
+
+**Approval is enforced by the loan server, not by prompts.** The server (`team/mcp_server.py`, backed by `team/loan_crm.py`) refuses to queue a message to anyone but the deal's contact on file, and refuses to send a message a person has not approved. No bot has a tool that approves. The compliance check works differently: the Head of Staff skill runs it before queueing, and the server only requires the draft to name the checker that passed it (`checked_by`). The skill enforces that check, not the code.
+
+**Least privilege.** The Head of Staff can only use the loan tools and dispatch the bots. The bots get less:
+
+| Bot | Tools |
+|---|---|
+| `pipeline-checker` | `list_deals`, `get_deal`, `get_rules` |
+| `followup-writer` | `get_deal`, `get_rules` |
+| `compliance-checker` | `get_deal`, `get_rules` |
+
+No bot has a shell, file read or write access, or web access. The run itself starts with `--strict-mcp-config`, `--no-chrome` and `--tools Task,Skill`, and a deny list for `Bash`, `PowerShell`, `Write`, `Edit`, `Read`, `Glob`, `Grep`, `WebFetch` and `WebSearch`.
+
+**Budget cap.** Each run starts with `--max-budget-usd`. The default is US$2.00. Claude Code stops the run when it reaches the cap.
+
+**Outbox and data.** Nothing leaves this PC. "Send" writes a text file to the `outbox` folder next to the demo database (`~/.claude/orchestrator/team/outbox`). The database is `~/.claude/orchestrator/team/loan_demo.db`.
+
+**Run trace.** `python cco.py team trace <run id or run folder> [--out DIR]` writes `trace.md` (handoffs, full briefs and returns, approvals, cost) and `events.sanitized.jsonl` (the run's events with personal fields removed). A real run on fictional data, with an automated "smoke test" approver, is in `docs/sample-run/`.
+
+Settings are in the `team` block of config.json. Every key is optional.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `head_model` | `sonnet` | Model of the Head of Staff |
+| `budget_usd` | `2.0` | Spend cap per run, in US dollars |
+| `approver_name` | `Dashboard user` | Name recorded on each approve or reject |
+| `workspace` | `team/workspace` | Folder the run starts in |
+| `db` | the path above, or `CCO_TEAM_DB` | Demo database file |
+
 ## How quality is protected
 
 - The planner makes every judgment call: the plan, risk ratings and final sign-off. Reviews and the final gate run on Opus by default.
@@ -137,7 +185,8 @@ Removes the agents, skill, hook and CLAUDE.md block, and puts back the `autoComp
 
 ## Files
 
-- `cco.py`: install, uninstall, status, roles, report, ui
+- `cco.py`: install, uninstall, status, roles, report, ui, autostart, team
 - `ui_server.py`, `ui/index.html`: the dashboard (Python standard library only, listens on 127.0.0.1, every action needs the page's token)
+- `team/`: the bot team demo (loan server, fictional data, rule files); see Bot team mode above
 - `agents/`, `skills/`, `hooks/`, `claude_md_block.md`, `config.json`: what gets installed (agent model/effort lines and the skill's Models list are filled in from the roles)
 - `tests/`: `python -m unittest discover -s tests`
