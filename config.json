@@ -1,0 +1,18 @@
+{
+  "auto_compact_window": 400000,
+  "guard_mode": "block",
+  "guard_min_context": 250000,
+  "guard_idle_minutes": 60,
+  "guard_resubmit_minutes": 15,
+  "project_roots": ["~/source/repos"],
+  "max_concurrent_agents": 3,
+  "wrapup_at_percent": 95,
+  "roles": {
+    "planner": {"model": "opus", "effort": "xhigh"},
+    "scout": {"model": "sonnet", "effort": "medium"},
+    "coder": {"model": "sonnet", "effort": "xhigh"},
+    "high_risk_coder": {"model": "opus", "effort": "xhigh"},
+    "reviewer": {"model": "opus", "effort": "xhigh"},
+    "final_reviewer": {"model": "opus", "effort": "xhigh"}
+  }
+}
