@@ -1,0 +1,18 @@
+# Python
+__pycache__/
+*.pyc
+
+# This PC's live plan-usage numbers (written by the hooks); never published
+limits.json
+
+# Bot team demo: the local database and the "sent" messages
+*.db
+*.db-wal
+*.db-shm
+outbox/
+
+# Default output folders of `cco.py team trace` (the published sample lives in docs/sample-run/)
+trace-*/
+
+# Claude Code's per-machine settings; it can create this in team/workspace and it may hold absolute paths
+.claude/settings.local.json
