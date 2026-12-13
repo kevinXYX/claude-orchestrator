@@ -14,5 +14,10 @@
     "high_risk_coder": {"model": "opus", "effort": "xhigh"},
     "reviewer": {"model": "opus", "effort": "xhigh"},
     "final_reviewer": {"model": "opus", "effort": "xhigh"}
+  },
+  "team": {
+    "head_model": "sonnet",
+    "budget_usd": 2.0,
+    "approver_name": "Dashboard user"
   }
 }

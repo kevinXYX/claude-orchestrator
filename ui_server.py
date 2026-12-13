@@ -18,7 +18,8 @@ import time
 import urllib.request
 import uuid
 import webbrowser
-from datetime import datetime, timedelta, timezone
+from contextlib import closing, contextmanager
+from datetime import date, datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
@@ -26,6 +27,7 @@ import cco
 import notify
 import run_git
 import task_queue
+from team import loan_crm
 
 sys.path.insert(0, os.path.join(cco.REPO, "hooks"))
 os.environ.setdefault("CCO_HOME", cco.ORCH)  # share limits.json and config with the installed hooks, not the repo copy
@@ -65,6 +67,24 @@ Plan it, then execute it without waiting for approval. For decisions that would 
 
 Task:
 {task}"""
+
+# Bot team runs (the demo loan pipeline): a Head of Staff session with only the loan MCP tools and its specialist subagents.
+TEAM_TASK = "Run the morning pipeline sweep."
+TEAM_SYSTEM_PROMPT = ("You are the Head of Staff for a demo loan pipeline. Use the head-of-staff skill in this workspace "
+                      "and follow it exactly. All data is fictional demo data.")
+TEAM_CONTINUE_PROMPT = ("Continue the morning pipeline sweep from where it stopped. Follow the head-of-staff skill. Check "
+                        "list_actions before you queue or send anything, so nothing is queued or sent twice.")
+TEAM_TOOLS = ("list_deals", "get_deal", "add_note", "queue_message", "wait_for_decision", "send_message", "list_actions",
+              "get_rules")
+TEAM_ALLOWED = [f"mcp__loan__{t}" for t in TEAM_TOOLS] + ["Agent", "Task", "Skill"]
+TEAM_BUILTIN_TOOLS = ["Task", "Skill"]  # --tools: the only built-in tools the session has (Task is what dispatches agents)
+# PowerShell and the browser are denied too: the user's global settings turn Claude in Chrome on and pre-approve its tools
+TEAM_DISALLOWED = ["Bash", "Write", "Edit", "NotebookEdit", "WebFetch", "WebSearch", "Read", "Glob", "Grep", "PowerShell",
+                   "mcp__claude-in-chrome"]
+TEAM_NOTE_MAX = 500
+_team_lock = threading.RLock()  # one bot team run at a time: held from the "is one running" check until the launch
+TEAM_DEFAULTS = {"workspace": os.path.join(cco.REPO, "team", "workspace"), "db": "", "head_model": "sonnet",
+                 "budget_usd": 2.0, "approver_name": "Dashboard user"}
 
 def load_token():
     """One token per install, kept on disk, so open dashboard tabs keep working across restarts."""
@@ -819,6 +839,8 @@ def design_dir(project_path):
 
 
 def with_design(prompt, meta):
+    if meta.get("kind") == "team":
+        return prompt
     d = design_dir(meta.get("project_path"))
     if not d:
         return prompt
@@ -832,6 +854,17 @@ def build_cmd(meta, prompt, resume=None):
     if not binary:
         raise RuntimeError("claude binary not found")
     cmd = [binary, "-p", prompt, "--output-format", "stream-json", "--verbose", "--permission-mode", meta["permission_mode"]]
+    if meta.get("kind") == "team":
+        team = meta.get("team") or {}
+        cmd += ["--mcp-config", os.path.join(run_dir(meta["id"]), "mcp.json"), "--strict-mcp-config", "--no-chrome",
+                "--tools", ",".join(TEAM_BUILTIN_TOOLS),
+                "--model", team.get("head_model") or team_config()["head_model"],
+                "--max-budget-usd", str(team_budget(meta, resume)),
+                "--append-system-prompt", TEAM_SYSTEM_PROMPT,
+                "--allowedTools", ",".join(TEAM_ALLOWED), "--disallowedTools", ",".join(TEAM_DISALLOWED)]
+        if resume:
+            cmd += ["--resume", resume]
+        return cmd
     planner = meta.get("planner") or {}
     if planner.get("model") and planner["model"] != "inherit":
         cmd += ["--model", planner["model"]]
@@ -902,16 +935,29 @@ def wrap_up_runs(hit):
         save_meta(meta)
 
 
+def stamp(line):
+    """An event line (a JSON object) with the time it arrived added as "_ts"; any other line comes back unchanged."""
+    try:
+        text = line.rstrip(b"\r\n")
+        if not text.startswith(b"{") or not isinstance(json.loads(text), dict):
+            return line
+        head = text.rstrip()[:-1].rstrip()  # everything before the closing brace
+        sep = b"" if head == b"{" else b","
+        return head + sep + f'"_ts":{time.time()!r}}}'.encode() + line[len(text):]
+    except Exception:  # e.g. RecursionError on a deeply nested line: the pump thread must never die here
+        return line
+
+
 def pump(run_id, proc, out, err):
     for line in proc.stdout:
-        out.write(line)
+        out.write(stamp(line))
         out.flush()
         if b"rate_limit_event" in line:
             note_usage(line)
         if b'"session_id"' in line or b'"type":"result"' in line:
             try:
                 o = json.loads(line)
-            except ValueError:
+            except (ValueError, RecursionError):
                 continue
             meta = load_meta(run_id)
             if o.get("session_id") and not meta.get("session_id"):
@@ -1006,6 +1052,8 @@ def check_branch(meta):
 
 
 def start_run(body):
+    if body.get("kind") == "team":
+        return start_team_run(body)
     path, task = body.get("project_path") or "", (body.get("task") or "").strip()
     home = norm(os.path.expanduser("~"))
     if not task or not os.path.isdir(path) or not norm(path).startswith(home):
@@ -1048,6 +1096,11 @@ def start_run(body):
 
 def message_run(body):
     meta = load_meta(body.get("id"))
+    with team_slot(meta):  # a no-op for runs that are not bot team runs
+        return _message_run(body, meta)
+
+
+def _message_run(body, meta):
     if not meta or meta["id"] in PROCS:
         raise ValueError("run not found or still running")
     if not meta.get("session_id"):
@@ -1110,8 +1163,13 @@ def pause(body):
 
 
 def resume(body):
-    """Clear the pause; a dashboard run that already stopped is resumed in its session."""
     run = load_meta(body["run_id"]) if body.get("run_id") else None
+    with team_slot(run):  # a no-op for runs that are not bot team runs
+        return _resume(body, run)
+
+
+def _resume(body, run):
+    """Clear the pause; a dashboard run that already stopped is resumed in its session."""
     sid = body.get("session_id") or (run or {}).get("session_id")
     if run and run["id"] not in PROCS and run.get("session_id"):
         check_branch(run)  # refuses before the pause is cleared
@@ -1128,7 +1186,8 @@ def resume(body):
         run["messages"].append({"at": iso(time.time()), "kind": "continue", "text": ""})
         run.pop("result", None)
         save_meta(run)
-        launch(run, CONTINUE_PROMPT[phase].format(commit=commit_rule(run)), resume=run["session_id"])
+        prompt = TEAM_CONTINUE_PROMPT if run.get("kind") == "team" else CONTINUE_PROMPT[phase].format(commit=commit_rule(run))
+        launch(run, prompt, resume=run["session_id"])
     return {"paused": False, "session_id": sid}
 
 
@@ -1387,6 +1446,322 @@ def open_in_vscode(body):
     return {"ok": True}
 
 
+# ---------------------------------------------------------------- bot team
+
+def team_config():
+    """The "team" block of config.json over TEAM_DEFAULTS; a missing, empty or invalid value keeps the default."""
+    block = cco.installed_config().get("team")
+    block = block if isinstance(block, dict) else {}
+    cfg = dict(TEAM_DEFAULTS)
+    for key in ("head_model", "approver_name"):
+        if isinstance(block.get(key), str) and block[key].strip():
+            cfg[key] = block[key].strip()
+    if isinstance(block.get("workspace"), str) and block["workspace"].strip():
+        cfg["workspace"] = os.path.abspath(os.path.expanduser(block["workspace"].strip()))
+    if isinstance(block.get("db"), str):
+        cfg["db"] = block["db"].strip()
+    budget = block.get("budget_usd")
+    if isinstance(budget, (int, float)) and not isinstance(budget, bool) and budget > 0:
+        cfg["budget_usd"] = float(budget)
+    return cfg
+
+
+def team_db(cfg=None):
+    """The demo database file: the configured one, else CCO_TEAM_DB, else loan_crm.DEFAULT_DB."""
+    configured = (cfg or team_config())["db"]
+    return str(os.path.expanduser(configured)) if configured else str(loan_crm.db_path())
+
+
+def team_budget(meta, resume=None):
+    """--max-budget-usd for one launch: always the whole budget. On a resume the CLI's check (and total_cost_usd) already
+    include the session's earlier spend, so subtracting it here would count it twice; a used-up budget is refused."""
+    budget = float((meta.get("team") or {}).get("budget_usd") or team_config()["budget_usd"])
+    if resume and float(meta.get("cost_total") or 0) >= budget:
+        raise ValueError("The budget for this run is used up")
+    return budget
+
+
+@contextmanager
+def team_slot(meta):
+    """Around anything that (re)launches a bot team run. The demo shares one database, so two sweeps at once would mix
+    up the approval queue: refuse while another team run is running, and refuse a resume with no budget left. The lock
+    is held until the caller has launched, so a double click can't start two. Other runs pass straight through."""
+    if (meta or {}).get("kind") != "team":
+        yield
+        return
+    with _team_lock:
+        busy = next((m for m in team_runs() if m["id"] != meta.get("id") and m.get("status") in RUNNING), None)
+        if busy:
+            raise ValueError(f"A bot team run is already running: {busy['id']}")
+        if meta.get("session_id") and meta.get("id") not in PROCS:
+            team_budget(meta, resume=True)
+        yield
+
+
+def write_team_mcp(run_id, db, workspace):
+    """<run>/mcp.json: the loan MCP server for this run, pointed at the demo database and the workspace's rules folder."""
+    cco.write_json_atomic(os.path.join(run_dir(run_id), "mcp.json"), {"mcpServers": {"loan": {
+        "command": sys.executable, "args": [os.path.join(cco.REPO, "team", "mcp_server.py")],
+        "env": {"CCO_TEAM_DB": db, "CCO_TEAM_RUN": run_id, "CCO_TEAM_RULES": os.path.join(os.path.abspath(workspace), "rules")}}}})
+
+
+def start_team_run(body):
+    """A bot team run: headless Head of Staff in the team workspace, no git branch, seeded demo data if there is none."""
+    with team_slot({"kind": "team"}):  # refuses while another team run is running; held until this one is launched
+        cfg = team_config()
+        workspace = cfg["workspace"]
+        if not os.path.isdir(workspace):
+            raise ValueError(f"the team workspace folder was not found: {workspace}")
+        db = team_db(cfg)
+        with closing(loan_crm.connect(db)) as conn:  # creates the file if it is missing
+            if not loan_crm.list_deals(conn):
+                loan_crm.seed(conn, date.today())
+        task = str(body.get("task") or "").strip() or TEAM_TASK
+        run_id = uuid.uuid4().hex[:12]
+        os.makedirs(run_dir(run_id))
+        write_team_mcp(run_id, db, workspace)
+        meta = {"id": run_id, "project_path": os.path.abspath(workspace), "task": task, "mode": "full",
+                "permission_mode": "default", "planner": {"model": cfg["head_model"], "effort": "inherit"},
+                "created": iso(time.time()), "status": "executing", "phase": "execute", "messages": [], "attachments": [],
+                "git": {"enabled": False, "reason": "demo team run"}, "kind": "team",
+                "team": {"budget_usd": cfg["budget_usd"], "db": db, "head_model": cfg["head_model"]}}
+        save_meta(meta)
+        launch(meta, task)
+        return meta
+
+
+def _text_of(content):
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "\n".join(c.get("text") or "" for c in content if isinstance(c, dict) and c.get("type") == "text")
+    return ""
+
+
+ASYNC_LAUNCHED = "Async agent launched successfully"
+# Claude Code wraps a subagent's report in a <tools-used-before-summary> tag and a "[Subagent hand-back]" notice, and indents it.
+_HAND_BACK = re.compile(r"\s*(?:<tools-used-before-summary>.*?</tools-used-before-summary>\s*)?"
+                        r"(?:\[Subagent hand-back\].*?The report follows:\s*)?", re.S)
+
+
+def _report_text(text):
+    """A subagent's report without the wrapper around it, so the timeline shows what the bot said."""
+    m = _HAND_BACK.match(text)
+    if not m or not m.group(0).strip():
+        return text.strip()
+    return "\n".join(line.strip() for line in text[m.end():].splitlines()).strip()
+
+
+def _merge_results(a, b):
+    """Two consecutive result events as one: b's fields, turns and duration summed, the larger total cost."""
+    num = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool)
+    out = dict(b)
+    for key, combine in (("num_turns", sum), ("duration_ms", sum), ("total_cost_usd", max)):
+        vals = [e[key] for e in (a, b) if num(e.get(key))]
+        if vals:
+            out[key] = combine(vals)
+    return out
+
+
+def _ts_of(o):
+    v = o.get("_ts")
+    return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+
+
+def team_timeline(run_id, db=None, detail=False):
+    """The handoffs, queued messages, decisions and result of a team run, oldest first, with time since its first event.
+
+    db: read the decisions from this demo database instead of the run's own. detail: handoff, return and decision items
+    also carry what the trace export needs ("call" = the dispatch's tool_use id, "desc", "full" = the whole brief or report,
+    "action" = the queued message's id); the default items are exactly what the dashboard shows."""
+    meta = load_meta(run_id)
+    if not meta:
+        raise KeyError(run_id)
+    team = meta.get("team") or {}
+    budget = team.get("budget_usd") or team_config()["budget_usd"]
+    events = []
+    try:
+        with open(os.path.join(run_dir(run_id), "events.jsonl"), "rb") as f:
+            for raw in f:
+                try:
+                    o = json.loads(raw)
+                except (ValueError, RecursionError):
+                    continue
+                if isinstance(o, dict):
+                    events.append(o)
+    except FileNotFoundError:
+        pass
+    base = next((ts for ts in map(_ts_of, events) if ts is not None), None)
+    rows, dispatched, state = [], {}, {"wait": None}  # rows: [ts, item]; state["wait"]: the last item, if it is a wait
+    async_ids = set()  # dispatches that Claude Code ran in the background
+
+    def add(ts, kind, who, to, text, **more):
+        item = {"ts": ts, "clock": time.strftime("%H:%M:%S", time.localtime(ts)) if ts is not None else "",
+                "elapsed": "", "kind": kind, "who": who, "to": to, "text": text}
+        if detail:
+            item.update(more)
+        rows.append((ts, item))
+        state["wait"] = None
+        return item
+
+    def handle(o):
+        ts, parent = _ts_of(o), o.get("parent_tool_use_id")
+        msg = o.get("message") if isinstance(o.get("message"), dict) else {}
+        content = [c for c in msg.get("content") or [] if isinstance(c, dict)] if isinstance(msg.get("content"), list) else []
+        issuer = dispatched.get(parent, "subagent") if isinstance(parent, str) and parent else "Head of Staff"
+        if o.get("type") == "assistant":
+            for c in content:
+                if c.get("type") != "tool_use":
+                    continue
+                name, inp = c.get("name") or "", c.get("input") if isinstance(c.get("input"), dict) else {}
+                if name in ("Agent", "Task"):
+                    to = str(inp.get("subagent_type") or "agent")
+                    dispatched[c.get("id")] = to
+                    desc, brief = str(inp.get("description") or "").strip(), str(inp.get("prompt") or "")
+                    prompt = brief[:300]
+                    add(ts, "handoff", "Head of Staff", to, f"{desc}: {prompt}" if desc else prompt, call=c.get("id"), desc=desc, full=brief)
+                elif name == "mcp__loan__queue_message":
+                    add(ts, "queued", issuer, "approval queue", f"{inp.get('deal_id') or '?'} to {inp.get('recipient') or '?'}: {inp.get('subject') or ''}")
+                elif name == "mcp__loan__send_message":
+                    add(ts, "sent", issuer, "outbox", f"Sent #{inp.get('action_id')} to the outbox folder")
+                elif name == "mcp__loan__wait_for_decision":
+                    raw = inp.get("action_ids")
+                    ids = {i for i in (raw if isinstance(raw, list) else [raw]) if isinstance(i, int) and not isinstance(i, bool)}
+                    if state["wait"] is None:
+                        item = add(ts, "waiting", issuer, "a person", "")
+                        state["wait"] = (item, ids)
+                    else:
+                        state["wait"][1].update(ids)
+                    item, ids = state["wait"]
+                    listed = ", ".join(f"#{i}" for i in sorted(ids))
+                    item["text"] = "Waiting for a person to approve or reject " + (listed or "the queued messages")
+        elif o.get("type") == "user":
+            for c in content:
+                if c.get("type") == "tool_result" and c.get("tool_use_id") in dispatched:
+                    text = _text_of(c.get("content"))
+                    if text.startswith(ASYNC_LAUNCHED):  # a background agent: its report arrives later, in a task_notification
+                        async_ids.add(c["tool_use_id"])
+                        continue
+                    report = _report_text(text)
+                    add(ts, "return", dispatched[c["tool_use_id"]], "Head of Staff", report[:300], call=c["tool_use_id"], full=report)
+        elif o.get("type") == "system" and o.get("subtype") == "task_notification" and o.get("tool_use_id") in async_ids:
+            report = _report_text(str(o.get("summary") or ""))
+            add(ts, "return", dispatched[o["tool_use_id"]], "Head of Staff", report[:300], call=o["tool_use_id"], full=report)
+        elif o.get("type") == "result":
+            cost, turns, ms, sub = o.get("total_cost_usd"), o.get("num_turns"), o.get("duration_ms"), o.get("subtype")
+            num = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool)
+            parts = [f"${cost:.2f} of ${budget:.2f} budget" if num(cost) else "cost not reported"]
+            if num(turns):
+                parts.append(f"{turns} turn{'' if turns == 1 else 's'}")
+            parts.append(f"{round(ms / 1000) if num(ms) else 0} s")
+            add(ts, "result", "Head of Staff", "", ", ".join(parts) + (f" ({sub})" if isinstance(sub, str) and sub not in ("", "success") else ""))
+
+    # When agents run in the background, the Head of Staff's session ends in several "result" events in a row, one per
+    # loop segment. Show them as one: turns and time add up; the cost is the same cumulative total in each, so keep the largest.
+    kept = []
+    for o in events:
+        if o.get("type") == "result" and kept and kept[-1].get("type") == "result":
+            kept[-1] = _merge_results(kept[-1], o)
+        else:
+            kept.append(o)
+    for o in kept:
+        try:
+            handle(o)
+        except Exception:  # odd model output in one event must not take the whole timeline (and the dashboard poll) down
+            continue
+    db = db or team.get("db") or team_db()
+    if os.path.exists(db):
+        with closing(loan_crm.connect(db)) as conn:
+            actions = loan_crm.list_actions(conn, run_id)
+        for a in sorted(actions, key=lambda a: a["id"]):
+            if not a.get("decided_at"):
+                continue
+            try:
+                ts = datetime.fromisoformat(a["decided_at"]).timestamp()
+            except ValueError:
+                continue
+            word = "Rejected" if a["status"] == "rejected" else "Approved"
+            note = (a.get("decision_note") or "").strip()
+            add(ts, "decision", a.get("decided_by") or "", "", f"{word} #{a['id']} ({a['deal_id']})" + (f": {note}" if note else ""),
+                action=a["id"])
+    order = sorted(range(len(rows)), key=lambda i: (rows[i][0] is not None, rows[i][0] or 0.0, i))
+    out = []
+    for i in order:
+        ts, item = rows[i]
+        if ts is not None and base is not None:
+            secs = max(0, int(ts - base))
+            item["elapsed"] = f"{secs // 60:02d}:{secs % 60:02d}"
+        out.append(item)
+    return out
+
+
+def team_runs():
+    return [m for m in all_runs() if m.get("kind") == "team"]
+
+
+def team_rules(workspace):
+    ws = os.path.abspath(workspace)
+    return [os.path.join(ws, ".claude", "skills", "head-of-staff", "SKILL.md")] + [
+        os.path.join(ws, ".claude", "agents", f"{a}.md") for a in ("pipeline-checker", "followup-writer", "compliance-checker")] + [
+        os.path.join(ws, "rules", f"{r}.md") for r in ("sweep-rules", "message-rules")]
+
+
+def team_state(run_id=None):
+    """Everything the Bot team view shows: the run, its actions (plus anything still pending), the timeline and rule files."""
+    runs, cfg = team_runs(), team_config()
+    if run_id:
+        meta = next((m for m in runs if m["id"] == run_id), None)
+        if not meta:
+            raise KeyError(run_id)
+    else:
+        meta = runs[0] if runs else None  # all_runs is newest first
+    team = (meta or {}).get("team") or {}
+    db = team.get("db") or team_db(cfg)
+    actions = []
+    if os.path.exists(db):  # reading never creates the demo database
+        with closing(loan_crm.connect(db)) as conn:
+            mine = loan_crm.list_actions(conn, meta["id"]) if meta else []
+            pending = loan_crm.list_actions(conn, status="pending")
+            clients = {d["id"]: d["client"] for d in loan_crm.list_deals(conn)}
+        have = {a["id"] for a in mine}
+        actions = sorted(mine + [a for a in pending if a["id"] not in have], key=lambda a: a["id"], reverse=True)
+        for a in actions:
+            a["client"] = clients.get(a["deal_id"]) or ""
+    run = None
+    if meta:
+        run = {"id": meta["id"], "status": meta.get("status"), "cost": meta.get("cost_total"),
+               "budget": team.get("budget_usd") or cfg["budget_usd"]}
+    return {"demo": True, "run": run, "actions": actions, "timeline": team_timeline(meta["id"]) if meta else [],
+            "rules": team_rules(cfg["workspace"]), "outbox": str(loan_crm.outbox_dir(db)), "approver": cfg["approver_name"]}
+
+
+def team_decide(body):
+    """A person approves or rejects a pending message; the decision is stamped with the configured approver name."""
+    aid = body.get("id")
+    if isinstance(aid, bool) or not isinstance(aid, (int, str)) or not str(aid).strip().isdigit():
+        raise ValueError("id must be the number of a queued message")
+    note = str(body.get("note") or "").strip()
+    if len(note) > TEAM_NOTE_MAX:
+        raise ValueError(f"the note can be at most {TEAM_NOTE_MAX} characters")
+    aid, cfg = int(aid), team_config()
+    db = team_db(cfg)
+    if not os.path.exists(db):  # nothing was ever queued: don't create an empty database just to say so
+        raise KeyError("no demo data yet")
+    with closing(loan_crm.connect(db)) as conn:
+        loan_crm.decide(conn, aid, body.get("decision"), cfg["approver_name"], note)
+        return dict(conn.execute("SELECT * FROM actions WHERE id = ?", (aid,)).fetchone())
+
+
+def team_reseed(body):
+    """Reset the demo data (8 fictional deals, no messages, empty outbox), unless a team run is working on it."""
+    with _team_lock:  # a run that is being started holds the lock until it is launched
+        if any(m.get("status") in RUNNING for m in team_runs()):
+            raise ValueError("A team run is still running. Wait for it to finish or stop it, then reset the demo data.")
+        db = team_db()
+        with closing(loan_crm.connect(db)) as conn:
+            return {"deals": loan_crm.seed(conn, date.today()), "db": db}
+
+
 # ---------------------------------------------------------------- HTTP
 
 class Handler(BaseHTTPRequestHandler):
@@ -1439,6 +1814,7 @@ class Handler(BaseHTTPRequestHandler):
             "/api/settings": settings,
             "/api/activity": lambda: activity(q["session"], int(q["since"]) if q.get("since", "").isdigit() else 0),
             "/api/git": lambda: git_tree(q["session"]),
+            "/api/team": lambda: team_state(q.get("run")),
         }
         if u.path not in routes:
             return self.reply(404, {"error": "no such route"})
@@ -1459,7 +1835,7 @@ class Handler(BaseHTTPRequestHandler):
         routes = {"/api/run/start": start_run, "/api/run/message": message_run, "/api/run/stop": stop_run,
                   "/api/pause": pause, "/api/continue": resume, "/api/open": open_in_vscode, "/api/roles": save_roles,
                   "/api/settings": save_settings, "/api/queue/add": queue_add, "/api/queue/remove": queue_remove,
-                  "/api/queue/move": queue_move}
+                  "/api/queue/move": queue_move, "/api/team/decide": team_decide, "/api/team/reseed": team_reseed}
         path = urlparse(self.path).path
         if path not in routes:
             return self.reply(404, {"error": "no such route"})
