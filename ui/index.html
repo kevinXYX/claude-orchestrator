@@ -1,0 +1,915 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Claude Orchestrator</title>
+<style>
+:root{--bg:#f4f5f7;--panel:#fff;--panel2:#f9fafb;--text:#1b2130;--muted:#667085;--border:#e2e5ea;--accent:#3557d4;--on-accent:#fff;--accent-weak:#e9eeff;--good:#15803d;--warn:#b45309;--bad:#c62828;--blue:#2563eb;--purple:#7c3aed;--teal:#0f766e;--amber:#b45309;--shadow:0 1px 2px rgba(16,24,40,.06)}
+@media (prefers-color-scheme:dark){:root{--bg:#0e1116;--panel:#161a22;--panel2:#1b2029;--text:#e5e8ef;--muted:#98a1b2;--border:#282e3a;--accent:#8aa0ff;--on-accent:#0e1116;--accent-weak:#1f2741;--good:#4ade80;--warn:#fbbf24;--bad:#f87171;--blue:#7cb2ff;--purple:#b9a2ff;--teal:#5eead4;--amber:#fbbf24;--shadow:none}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:14px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+button,input,textarea,select{font:inherit;color:inherit}
+header{display:flex;align-items:center;gap:14px;padding:10px 18px;border-bottom:1px solid var(--border);background:var(--panel);position:sticky;top:0;z-index:4;height:46px}
+header h1{font-size:15px;margin:0;font-weight:650}
+.status{color:var(--muted);font-size:12.5px;margin-left:auto;text-align:right}
+.layout{display:grid;grid-template-columns:300px minmax(0,1fr)}
+aside{border-right:1px solid var(--border);background:var(--panel);padding:12px;overflow:auto;height:calc(100vh - 46px);position:sticky;top:46px}
+main{padding:18px 22px 60px;min-width:0}
+.search{width:100%;padding:7px 10px;border:1px solid var(--border);border-radius:8px;background:var(--panel2);margin-bottom:10px}
+.proj{display:block;width:100%;text-align:left;border:1px solid transparent;background:none;border-radius:8px;padding:8px 9px;cursor:pointer;margin-bottom:2px}
+.proj:hover{background:var(--panel2)}
+.proj.sel{background:var(--accent-weak);border-color:var(--accent)}
+.proj .row{display:flex;align-items:center;gap:7px}
+.path{color:var(--muted);font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.meta{color:var(--muted);font-size:12px}
+.dot{width:8px;height:8px;border-radius:50%;background:var(--border);flex:none;display:inline-block}
+.dot.live{background:var(--good);box-shadow:0 0 0 3px color-mix(in srgb,var(--good) 25%,transparent)}
+.phead{display:flex;justify-content:space-between;align-items:flex-start;gap:16px;flex-wrap:wrap;margin-bottom:6px}
+.phead h2{margin:0 0 2px;font-size:20px}
+.actions{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.btn{border:1px solid var(--border);background:var(--panel);border-radius:8px;padding:6px 12px;cursor:pointer;box-shadow:var(--shadow)}
+.btn:hover{border-color:var(--accent)}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:var(--on-accent);font-weight:600}
+.btn.danger{color:var(--bad);border-color:var(--bad)}
+section{margin-top:22px}
+section>h3{font-size:13px;text-transform:uppercase;letter-spacing:.04em;color:var(--muted);margin:0 0 8px;font-weight:600}
+.card{background:var(--panel);border:1px solid var(--border);border-radius:10px;padding:12px 14px;margin-bottom:10px;box-shadow:var(--shadow)}
+.ctitle{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap}
+.muted{color:var(--muted)}.small{font-size:12.5px}.mono{font-family:ui-monospace,Consolas,monospace;font-size:12px;word-break:break-all}
+.good{color:var(--good)}.warn{color:var(--warn)}.bad{color:var(--bad)}
+.bar{height:6px;background:var(--panel2);border:1px solid var(--border);border-radius:4px;margin:8px 0 4px;overflow:hidden}
+.bar>div{height:100%;background:var(--good)}
+.steps{list-style:none;margin:8px 0 4px;padding:0}
+.steps li{display:flex;align-items:center;gap:8px;padding:4px 0;border-top:1px dashed var(--border);flex-wrap:wrap}
+.sid{font-weight:600;font-size:12.5px;min-width:26px}
+.chip{display:inline-block;font-size:11.5px;line-height:1.5;padding:0 7px;border-radius:999px;border:1px solid var(--border);background:var(--panel2);white-space:nowrap}
+.st-todo{color:var(--muted)}.st-coding,.st-executing,.st-running,.st-planning{color:var(--blue);border-color:var(--blue)}
+.st-review{color:var(--purple);border-color:var(--purple)}.st-fixing,.st-awaiting-approval,.st-interrupted{color:var(--warn);border-color:var(--warn)}
+.st-done,.st-pass{color:var(--good);border-color:var(--good)}.st-blocked,.st-failed,.st-stopped,.st-escalate{color:var(--bad);border-color:var(--bad)}
+.st-fix,.st-partial{color:var(--warn);border-color:var(--warn)}
+.drop{border:1px dashed var(--border);border-radius:8px;padding:12px;text-align:center;color:var(--muted);font-size:12.5px;cursor:pointer;background:var(--panel2)}
+.drop.over,.drop:hover{border-color:var(--accent);color:var(--accent)}
+.thumbs,.attach{display:flex;gap:8px;flex-wrap:wrap}.thumbs:not(:empty){margin-top:8px}.attach:not(:empty){margin:8px 0}
+.thumb{position:relative;width:88px;height:66px;border:1px solid var(--border);border-radius:6px;overflow:hidden;background:var(--panel2)}
+.thumb img{width:100%;height:100%;object-fit:cover;display:block}
+.thumb .x{position:absolute;top:3px;right:3px;border:0;border-radius:50%;width:20px;height:20px;line-height:20px;padding:0;background:rgba(0,0,0,.65);color:#fff;cursor:pointer}
+.attach img{height:72px;max-width:160px;object-fit:cover;border:1px solid var(--border);border-radius:6px;display:block}
+.field{display:flex;flex-direction:column;gap:4px;font-size:13px}
+.st-paused,.st-pausing,.st-quiet{color:var(--warn);border-color:var(--warn)}.st-idle{color:var(--muted)}.st-waiting{color:var(--blue);border-color:var(--blue)}
+.live{position:fixed;inset:0;background:var(--bg);z-index:15;display:flex;flex-direction:column}
+.lhead{display:flex;align-items:center;gap:10px;padding:10px 16px;border-bottom:1px solid var(--border);background:var(--panel);flex-wrap:wrap}
+.lhead b{flex:1;min-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.lbody{flex:1;min-height:0;display:grid;grid-template-columns:minmax(300px,34%) minmax(0,1fr);gap:12px;padding:12px 16px}
+.panel{background:var(--panel);border:1px solid var(--border);border-radius:10px;padding:10px 12px;min-width:0}
+.panel.fill{display:flex;flex-direction:column;min-height:0}
+.scroll{flex:1;min-height:0;overflow:auto;position:relative}
+.tabs{display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-bottom:8px}
+.tabs .btn{padding:4px 11px;font-size:12.5px}.tabs .btn.on{border-color:var(--accent);color:var(--accent);font-weight:600}
+.badge{display:inline-block;min-width:18px;padding:0 5px;margin-left:6px;border-radius:9px;background:var(--accent);color:var(--on-accent);font-size:11px;text-align:center}
+.newpill{position:sticky;top:0;z-index:3;display:block;margin:0 auto 8px;border:0;border-radius:999px;padding:5px 14px;background:var(--accent);color:var(--on-accent);font-weight:600;cursor:pointer;box-shadow:0 2px 10px rgba(0,0,0,.3)}
+.flash{animation:flash 2.5s ease-out}
+@keyframes flash{0%{box-shadow:0 0 0 2px var(--accent);background:var(--accent-weak)}100%{box-shadow:0 0 0 0 transparent}}
+.panel h4{margin:0 0 8px;font-size:12.5px;text-transform:uppercase;letter-spacing:.04em;color:var(--muted);display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.panel h4 .grow{flex:1}
+.panel h4 .btn{text-transform:none;letter-spacing:0;padding:3px 9px;font-size:12px}.panel h4 .btn.on{border-color:var(--accent);color:var(--accent)}
+.wsel{width:auto;padding:2px 6px;font-size:12px;text-transform:none;margin-left:auto}
+.lane{display:flex;flex-direction:column;gap:5px;padding:7px 6px;border-top:1px dashed var(--border);cursor:pointer;border-radius:6px}
+.lane:hover,.lane.sel{background:var(--panel2)}.lane.sel{outline:1px solid var(--accent)}
+.lane .who{display:flex;gap:5px;align-items:center;flex-wrap:wrap;min-width:0}
+.lane .desc{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:100%}
+.lane .doing{font-size:12px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.track{position:relative;height:20px;background:var(--panel2);border:1px solid var(--border);border-radius:4px;overflow:hidden}
+.tick{position:absolute;top:3px;width:4px;height:12px;border-radius:1px;transform:translateX(-2px)}
+.k-read{background:#94a3b8}.k-edit{background:var(--good)}.k-run{background:var(--amber)}.k-agent{background:var(--purple)}.k-report{background:var(--blue)}.k-other{background:var(--muted)}.k-err{background:var(--bad)!important}
+.legend{display:flex;gap:10px;flex-wrap:wrap;font-size:11.5px;text-transform:none;letter-spacing:0;font-weight:400;margin-bottom:4px}
+.legend i{display:inline-block;width:9px;height:9px;border-radius:2px;margin-right:4px;vertical-align:-1px}
+.change{border:1px solid var(--border);border-radius:8px;margin-bottom:8px;overflow:hidden}
+.change .ch{display:flex;gap:6px;align-items:center;flex-wrap:wrap;padding:6px 8px;background:var(--panel2);font-size:12.5px}
+.change .file{font-family:ui-monospace,Consolas,monospace;font-size:12px;font-weight:600;word-break:break-all}
+pre.diff{margin:0;padding:6px 0;font:12px/1.45 ui-monospace,Consolas,monospace;overflow:auto;max-height:420px}
+pre.diff span{display:block;padding:0 8px;white-space:pre;min-height:1.45em}
+.d-add{background:color-mix(in srgb,var(--good) 18%,transparent)}.d-del{background:color-mix(in srgb,var(--bad) 18%,transparent)}
+.d-hunk{color:var(--blue)}.d-file{font-weight:700}.d-ctx{color:var(--muted)}
+.files{display:flex;gap:6px;flex-wrap:wrap;margin:6px 0 8px}
+.costtbl th,.costtbl td{text-align:right}.costtbl th:first-child,.costtbl td:first-child{text-align:left;white-space:normal}.costtbl tr.total td{border-top:2px solid var(--border)}
+@media (max-width:900px){.lbody{grid-template-columns:1fr;overflow:auto}.panel.fill{min-height:65vh}}
+.modal.wide{width:min(940px,100%)}.modal td select{min-width:110px}.modal .row2{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.model.opus{color:var(--purple)}.model.sonnet{color:var(--blue)}.model.haiku{color:var(--teal)}.model.fable,.model.mythos{color:var(--amber)}
+.risk-high{color:var(--bad)}.risk-med{color:var(--warn)}
+.type-coder{color:var(--blue)}.type-reviewer{color:var(--purple)}.type-scout{color:var(--teal)}
+details{margin-top:6px}summary{cursor:pointer;color:var(--muted);font-size:12.5px}
+.log{margin:6px 0 0;padding-left:18px;font-size:12.5px}
+pre,.pre{white-space:pre-wrap;word-break:break-word;margin:0}
+pre.plan{background:var(--panel2);border:1px solid var(--border);border-radius:8px;padding:10px;max-height:420px;overflow:auto;font-size:12px;margin-top:6px}
+.tblwrap{overflow-x:auto;background:var(--panel);border:1px solid var(--border);border-radius:10px}
+table{border-collapse:collapse;width:100%;font-size:13px}
+th,td{text-align:left;padding:7px 10px;border-bottom:1px solid var(--border);white-space:nowrap}
+th{color:var(--muted);font-weight:600;font-size:12px}
+tr.click{cursor:pointer}tr.click:hover td{background:var(--panel2)}
+td.title{white-space:normal;min-width:220px}
+.runs .run{display:flex;gap:10px;align-items:center;width:100%;text-align:left;background:var(--panel);border:1px solid var(--border);border-radius:8px;padding:8px 10px;margin-bottom:6px;cursor:pointer}
+.runs .run:hover{border-color:var(--accent)}
+.rtask{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.usage{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:10px}
+.brow{display:grid;grid-template-columns:130px 1fr 64px;gap:8px;align-items:center;font-size:12.5px;margin:4px 0}
+.brow .b{height:8px;background:var(--panel2);border-radius:4px;overflow:hidden}.brow .b>div{height:100%;background:var(--accent)}
+.empty{color:var(--muted);margin:4px 0}
+.intro{max-width:640px;margin:40px auto;color:var(--muted)}
+.intro h2{color:var(--text)}
+.drawer{position:fixed;top:0;right:0;height:100vh;width:min(760px,100vw);background:var(--panel);border-left:1px solid var(--border);box-shadow:-8px 0 24px rgba(0,0,0,.12);z-index:10;display:flex;flex-direction:column}
+.dhead{display:flex;align-items:center;gap:10px;padding:12px 16px;border-bottom:1px solid var(--border)}
+.dhead b{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dbody{padding:12px 16px;overflow:auto;flex:1}
+.dbody h4{margin:14px 0 6px;font-size:12.5px;text-transform:uppercase;letter-spacing:.04em;color:var(--muted)}
+.stream{display:flex;flex-direction:column;gap:6px}
+#rstream{max-height:calc(100vh - 260px);overflow:auto;padding-right:4px}
+.ev{border:1px solid var(--border);border-radius:8px;padding:6px 9px;background:var(--panel2);font-size:13px}
+.ev.tool{display:flex;gap:8px;align-items:baseline;flex-wrap:wrap;background:none}
+.ev .tname{font-weight:600;font-size:12.5px}
+.ev.prompt{border-color:var(--accent);background:var(--accent-weak)}
+.ev.err{border-color:var(--bad);color:var(--bad)}
+.ev.result{border-color:var(--good)}
+.agent{border:1px solid var(--border);border-radius:8px;padding:7px 10px;margin-bottom:6px}
+.arow{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+.rctl{border-top:1px solid var(--border);padding:12px 16px;display:flex;flex-direction:column;gap:8px}
+textarea,input[type=text],input:not([type]),select{width:100%;border:1px solid var(--border);border-radius:8px;padding:7px 9px;background:var(--panel2)}
+.modal-bg{position:fixed;inset:0;background:rgba(10,14,22,.45);display:flex;align-items:center;justify-content:center;z-index:20;padding:16px}
+.modal{background:var(--panel);border-radius:12px;padding:18px;width:min(620px,100%);display:flex;flex-direction:column;gap:12px;max-height:94vh;overflow:auto}
+.modal h3{margin:0}.modal label{display:flex;flex-direction:column;gap:4px;font-size:13px}
+.modal label.opt{flex-direction:row;gap:8px;align-items:center}
+fieldset{border:1px solid var(--border);border-radius:8px;padding:8px 10px}legend{font-size:12.5px;color:var(--muted)}
+@media (max-width:820px){.layout{grid-template-columns:1fr}aside{position:static;height:auto;max-height:40vh;border-right:0;border-bottom:1px solid var(--border)}main{padding:14px 16px 60px}}
+</style>
+</head>
+<body>
+<header><h1>Claude Orchestrator</h1><span class="status" id="status">loading...</span><span id="usage"></span><button class="btn" id="modelsBtn">Models</button></header>
+<div class="layout">
+  <aside><input class="search" id="search" placeholder="Filter projects"><div id="plist"></div></aside>
+  <main id="main"><div class="intro"><h2>Pick a project</h2><p>Projects are the folders where you've used Claude Code. Select one to see its task plans, live agents, sessions and usage, or start a new task.</p></div></main>
+</div>
+<script>
+const TOKEN = "__TOKEN__";
+const S = {projects: [], current: null, detail: null, sig: "", open: new Set(), drawer: null, runNext: 0, runStatus: null, busy: false};
+const $ = id => document.getElementById(id);
+
+async function api(path, body) {
+  const opt = body ? {method: "POST", headers: {"Content-Type": "application/json", "X-CCO-Token": TOKEN}, body: JSON.stringify(body)} : {};
+  const r = await fetch(path, opt);
+  if (r.status === 403 && body) throw new Error("This page is out of date because the dashboard was restarted. Press F5 to refresh, then try again.");
+  const j = await r.json();
+  if (!r.ok) throw new Error(j.error || r.statusText);
+  return j;
+}
+function el(tag, attrs, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v == null || v === false) continue;
+    if (k === "class") e.className = v;
+    else if (k.startsWith("on")) e.addEventListener(k.slice(2), v);
+    else e.setAttribute(k, v === true ? "" : v);
+  }
+  fill(e, kids, false);
+  return e;
+}
+function fill(node, kids, replace = true) {
+  const nodes = [kids].flat(4).filter(c => c != null && c !== false).map(c => c instanceof Node ? c : document.createTextNode(String(c)));
+  replace ? node.replaceChildren(...nodes) : node.append(...nodes);
+}
+const money = v => v == null ? "-" : "$" + (v < 10 ? v.toFixed(2) : Math.round(v).toLocaleString());
+const kt = n => n == null ? "-" : Math.round(n / 1000) + "k";
+function ago(t) {
+  if (!t) return "-";
+  const s = (Date.now() - new Date(t)) / 1000;
+  if (s < 60) return "just now";
+  if (s < 3600) return Math.floor(s / 60) + "m ago";
+  if (s < 86400) return Math.floor(s / 3600) + "h ago";
+  return Math.floor(s / 86400) + "d ago";
+}
+const modelChip = m => m ? el("span", {class: "chip model " + ((m.match(/opus|sonnet|haiku|fable|mythos/) || ["x"])[0])}, m) : null;
+const statusChip = s => el("span", {class: "chip st-" + (s || "todo")}, (s || "todo").replace("-", " "));
+const typeChip = t => el("span", {class: "chip type-" + t}, t);
+const section = (title, ...kids) => el("section", {}, el("h3", {}, title), kids);
+function det(key, summary, ...kids) {
+  const d = el("details", {open: S.open.has(key) || null}, el("summary", {}, summary), kids);
+  d.addEventListener("toggle", () => d.open ? S.open.add(key) : S.open.delete(key));
+  return d;
+}
+const setStatus = t => { $("status").textContent = t; };
+
+// ---------------------------------------------------------------- projects
+async function loadProjects() {
+  const r = await api("/api/projects");
+  S.projects = r.projects;
+  S.refsReady = r.refs_ready !== false;
+  const wins = Object.entries(r.limits?.windows || {}).filter(([n]) => n === "five_hour" || n === "seven_day");
+  const queued = r.projects.reduce((a, p) => a + (p.queue_count || 0), 0);
+  fill($("usage"), [...wins.map(([n, w]) => el("span", {
+    class: "chip " + (w.pct >= (r.wrapup_at || 95) ? "st-failed" : w.pct >= 80 ? "st-paused" : ""),
+    title: `Plan usage, ${n === "five_hour" ? "5-hour" : "weekly"} limit${w.resets_at ? ", resets " + new Date(w.resets_at * 1000).toLocaleString() : ""}. Runs wrap up at ${r.wrapup_at || 95}%.`},
+    `${n === "five_hour" ? "5h" : "week"} ${Math.round(w.pct)}%`)),
+    queued > 0 ? el("span", {class: "chip st-waiting", title: "Tasks waiting in project queues"}, `Queue ${queued}`) : null]);
+  const total = r.projects.reduce((a, p) => a + (p.cost_7d || 0), 0);
+  setStatus(r.usage_error ? "usage scan failed: " + r.usage_error
+    : r.usage_ready ? `7-day usage at API list prices: ${money(total)} | live view refreshes every few seconds` : "counting usage from local logs...");
+  renderProjects();
+}
+function renderProjects() {
+  const f = $("search").value.toLowerCase();
+  $("plist").replaceChildren(...S.projects.filter(p => !f || (p.label + " " + p.path).toLowerCase().includes(f)).map(p =>
+    el("button", {class: "proj" + (S.current === p.name ? " sel" : ""), onclick: () => selectProject(p.name)},
+      el("div", {class: "row"}, el("span", {class: "dot" + (p.active ? " live" : ""), title: p.active ? "active in the last 2 minutes" : null}), el("b", {}, p.label)),
+      el("div", {class: "path", title: p.path}, p.path),
+      el("div", {class: "meta"}, p.repo_only
+        ? `${ago(p.last_active)} | ${p.sessions ? `${p.sessions} session${p.sessions === 1 ? "" : "s"} from other folders` : S.refsReady ? "no sessions yet" : "checking sessions..."} | ${p.plans} plan${p.plans === 1 ? "" : "s"}`
+        : `${ago(p.last_active)} | ${p.plans} plan${p.plans === 1 ? "" : "s"} | 7d ${money(p.cost_7d)}`))));
+}
+$("search").addEventListener("input", renderProjects);
+
+async function selectProject(name) {
+  S.current = name; S.sig = ""; S.detail = null;
+  location.hash = "p=" + encodeURIComponent(name);
+  renderProjects();
+  $("main").replaceChildren(el("p", {class: "muted"}, "Loading..."));
+  await loadDetail();
+}
+async function loadDetail() {
+  const name = S.current;
+  const d = await api("/api/project?name=" + encodeURIComponent(name));
+  if (name !== S.current) return;
+  const sig = JSON.stringify(d);
+  if (sig === S.sig) return;
+  S.sig = sig; S.detail = d;
+  renderDetail(d);
+}
+
+// ---------------------------------------------------------------- project view
+function renderDetail(d) {
+  $("main").replaceChildren(...[
+    el("div", {class: "phead"},
+      el("div", {}, el("h2", {}, d.label), el("div", {class: "path"}, d.path),
+        d.design ? el("div", {class: "small", title: d.design.path}, el("span", {class: "chip st-done"}, "design"),
+          ` ${d.design.artboards} artboards in ${d.design.path}; every run here gets it and is told to follow it`) : null),
+      el("div", {class: "actions"},
+        el("button", {class: "btn", onclick: () => api("/api/open", {path: d.path}).catch(e => alert(e.message))}, "Open in VS Code"),
+        el("button", {class: "btn primary", onclick: openNewTask}, "New task"))),
+    section("Tasks", d.plans.length ? d.plans.map(planCard)
+      : el("p", {class: "empty"}, "No plans yet. A plan appears here when a Claude session in this project uses the orchestrate skill, or when you start one with New task.")),
+    d.queue && d.queue.length ? section("Queue", queueView(d.queue)) : null,
+    section("Runs started here", d.runs.length ? el("div", {class: "runs"}, d.runs.map(r =>
+      el("button", {class: "run", onclick: () => openDrawer("run", r.id)}, statusChip(r.status),
+        el("span", {class: "rtask"}, r.task.split("\n")[0]),
+        el("span", {class: "muted small"}, ago(r.created) + (r.cost_total ? " | " + money(r.cost_total) : "")))))
+      : el("p", {class: "empty"}, "None yet. New task starts a headless run that uses this PC's Claude Code sign-in.")),
+    section("Sessions", d.sessions.length ? el("div", {class: "tblwrap"}, el("table", {},
+      el("thead", {}, el("tr", {}, ["Session", "Last active", "Context", "Model", "Cache", "Agents", "7 days"].map(h => el("th", {}, h)))),
+      el("tbody", {}, d.sessions.map(s => el("tr", {class: "click", title: "Open the live view", onclick: () => openLive(s.id)},
+        el("td", {class: "title"}, s.active ? el("span", {class: "dot live"}) : null, " ", s.title, s.paused ? [" ", statusChip("paused")] : null,
+          s.elsewhere ? [" ", el("span", {class: "chip", title: `Started in ${s.elsewhere}; it worked in this project`}, "from " + (s.elsewhere.split(/[\\/]/).filter(Boolean).pop() || s.elsewhere))] : null),
+        el("td", {}, ago(s.last_active)),
+        el("td", {class: s.ctx > 400000 ? "bad" : s.ctx > 250000 ? "warn" : ""}, kt(s.ctx)),
+        el("td", {}, modelChip(s.model)),
+        el("td", {}, s.ctx == null ? "-" : s.cache_warm ? el("span", {class: "good"}, "warm") : el("span", {class: "muted", title: `idle ${s.idle_min} min; the next message reloads the whole context`}, "cold")),
+        el("td", {}, s.subagents ? `${s.subagents_running} running / ${s.subagents}` : "-"),
+        el("td", {}, money(s.cost_7d)))))))
+      : el("p", {class: "empty"}, "No sessions found.")),
+    section("Usage, last 7 days", d.usage_ready ? usageView(d.usage) : el("p", {class: "empty"}, "Counting usage from your local logs...")),
+    qualitySection(d.quality)
+  ].filter(Boolean));
+}
+function queueView(items) {
+  return el("div", {class: "runs"}, items.map((it, i) => el("div", {class: "run"},
+    el("span", {class: "muted small"}, "#" + (i + 1)),
+    el("span", {class: "rtask"}, it.task.split("\n")[0]),
+    el("span", {class: "muted small"}, it.mode === "plan" ? "plan first" : "plan and execute"),
+    it.status === "failed" ? [statusChip("failed"), el("span", {class: "muted small"}, it.error)]
+      : el("span", {class: "muted small"}, it.waiting || "Starting next"),
+    el("div", {class: "actions"},
+      el("button", {class: "btn", title: "Move up", disabled: i === 0 || null, onclick: () => queueMove(it.id, -1)}, "up"),
+      el("button", {class: "btn", title: "Move down", disabled: i === items.length - 1 || null, onclick: () => queueMove(it.id, 1)}, "down"),
+      el("button", {class: "btn danger", onclick: () => queueRemove(it.id)}, "remove")))));
+}
+async function queueMove(id, by) {
+  try { await api("/api/queue/move", {id, by}); S.sig = ""; await loadDetail(); } catch (e) { alert(e.message); }
+}
+async function queueRemove(id) {
+  try { await api("/api/queue/remove", {id}); S.sig = ""; await loadDetail(); } catch (e) { alert(e.message); }
+}
+function planCard(p) {
+  const total = p.steps.length, done = p.steps.filter(s => s.status === "done").length;
+  const now = p.steps.find(s => ["coding", "review", "fixing", "blocked"].includes(s.status));
+  return el("div", {class: "card"},
+    el("div", {class: "ctitle"}, el("b", {}, p.title), el("span", {class: "muted small"}, "updated " + ago(p.mtime * 1000))),
+    p.goal ? el("div", {class: "muted small"}, p.goal) : null,
+    el("div", {class: "bar"}, el("div", {style: `width:${total ? 100 * done / total : 0}%`})),
+    el("div", {class: "small muted"}, `${done} of ${total} steps done` + (now ? ` | now: ${now.id} ${now.status}` : "")),
+    el("ol", {class: "steps"}, p.steps.map(s => el("li", {}, statusChip(s.status), el("span", {class: "sid"}, s.id), el("span", {}, s.title),
+      modelChip(s.model), s.risk ? el("span", {class: "chip risk-" + s.risk}, s.risk + " risk") : null))),
+    p.log.length ? det("log:" + p.file, `Log (${p.log.length})`, el("ul", {class: "log"}, p.log.slice().reverse().map(l => el("li", {}, l)))) : null,
+    det("plan:" + p.file, "Plan file", el("div", {class: "path"}, p.file), el("pre", {class: "plan"}, p.text)));
+}
+function bars(obj) {
+  const rows = Object.entries(obj || {}).sort((a, b) => b[1] - a[1]).slice(0, 8);
+  const max = rows.length ? rows[0][1] : 1;
+  return rows.map(([k, v]) => el("div", {class: "brow"}, el("span", {class: "path", title: k}, k),
+    el("div", {class: "b"}, el("div", {style: `width:${100 * v / max}%`})), el("span", {}, money(v))));
+}
+function usageView(u) {
+  if (!u.total) return el("p", {class: "empty"}, "No usage in the last 7 days.");
+  return [el("div", {class: "usage"},
+    el("div", {class: "card"}, el("div", {class: "small muted"}, "By agent"), bars(u.agent)),
+    el("div", {class: "card"}, el("div", {class: "small muted"}, "By model"), bars(u.model))),
+    el("p", {class: "small muted"}, `Total ${money(u.total)} at API list prices, a proxy for plan usage. Your plan's real percentages are in Claude Code's /usage.`)];
+}
+const QUALITY_AGENTS = ["reviewer", "design-reviewer", "final-reviewer", "coder", "senior-coder"];
+const OUTCOME_ORDER = ["PASS", "FIX", "ESCALATE", "DONE", "PARTIAL", "BLOCKED"];
+function qualityView(q) {
+  const agents = QUALITY_AGENTS.filter(a => q.agents[a]);
+  const outcomeChips = outcomes => el("div", {class: "actions"}, OUTCOME_ORDER.filter(o => outcomes[o] != null).map(o =>
+    el("span", {class: "small"}, statusChip(o.toLowerCase()), " x" + outcomes[o])));
+  const rows = agents.map(a => el("tr", {}, el("td", {}, typeChip(a)), el("td", {}, outcomeChips(q.agents[a]))));
+  const table = el("div", {class: "tblwrap"}, el("table", {},
+    el("thead", {}, el("tr", {}, ["Agent", "Outcomes"].map(h => el("th", {}, h)))),
+    el("tbody", {}, rows)));
+  return [table,
+    q.fix_rate != null ? el("p", {class: "small muted"}, `Reviewers sent back ${Math.round(q.fix_rate * 100)}% of steps`) : null,
+    q.hint ? el("p", {class: "small"}, q.hint) : null];
+}
+function qualitySection(q) {
+  if (q == null) return section("Quality, last 7 days", el("p", {class: "empty"}, "Collecting..."));
+  return Object.keys(q.agents || {}).length ? section("Quality, last 7 days", qualityView(q)) : null;
+}
+
+// ---------------------------------------------------------------- drawer: session or run
+function itemView(it) {
+  const who = it.who && it.who !== "main" ? typeChip(it.who) : null;
+  const when = it.ts ? el("span", {class: "muted small"}, ago(it.ts)) : null;
+  if (it.kind === "tool") return el("div", {class: "ev tool"}, who, el("span", {class: "tname"}, it.name), el("span", {class: "mono"}, it.text), when);
+  if (it.kind === "text") return el("div", {class: "ev"}, who, when, el("div", {class: "pre"}, it.text));
+  if (it.kind === "prompt") return el("div", {class: "ev prompt"}, el("b", {}, "You "), when, el("div", {class: "pre"}, it.text));
+  if (it.kind === "error") return el("div", {class: "ev err"}, who, el("div", {class: "pre"}, it.text));
+  if (it.kind === "result") return el("div", {class: "ev result" + (it.error ? " err" : "")},
+    el("b", {}, it.error ? "Finished with an error" : "Finished"), it.cost != null ? el("span", {class: "muted small"}, " | " + money(it.cost)) : null,
+    el("div", {class: "pre"}, it.text));
+  return el("div", {class: "ev muted small"}, it.text);
+}
+function gitView(m, commits) {
+  if (!m.git) return null;
+  if (!m.git.enabled) return el("p", {class: "muted small"}, `Not on a branch: ${m.git.reason}`);
+  return el("div", {class: "small"},
+    el("div", {}, `Branch ${m.git.branch} from ${m.git.from_branch} at ${m.git.base}`),
+    (commits && commits.length) ? el("ul", {class: "log"}, commits.map(c => el("li", {}, el("span", {class: "mono"}, c.sha), " ", c.subject)))
+      : el("p", {class: "muted small"}, "No commits yet"));
+}
+function openDrawer(type, id) {
+  closeDrawer();
+  S.drawer = {type, id}; S.runNext = 0; S.runStatus = null; S.attachCount = -1;
+  const node = el("div", {class: "drawer", id: "drawer"},
+    el("div", {class: "dhead"}, el("span", {id: "dchip"}), el("b", {id: "dtitle"}, type === "run" ? "Run" : "Session"),
+      type === "run" ? el("button", {class: "btn", id: "rlive", disabled: true, title: "Agents, file changes and costs for this run",
+        onclick: () => S.runSession && openLive(S.runSession, id)}, "Live view") : null,
+      el("button", {class: "btn", onclick: closeDrawer}, "Close")),
+    el("div", {class: "dbody", id: "dbody"}, type === "run" ? [el("div", {class: "small muted", id: "rmeta"}), el("div", {class: "small", id: "rgit"}), el("div", {class: "attach", id: "rattach"}), el("div", {class: "stream", id: "rstream"})] : el("p", {class: "muted"}, "Loading...")),
+    type === "run" ? el("div", {class: "rctl", id: "rctl"}) : null);
+  document.body.append(node);
+  if (type === "run") history.replaceState(null, "", `#p=${encodeURIComponent(S.current)}&r=${id}`);
+  pollDrawer();
+}
+function closeDrawer() {
+  if (S.drawer?.type === "run") history.replaceState(null, "", "#p=" + encodeURIComponent(S.current));
+  S.drawer = null; $("drawer")?.remove();
+}
+document.addEventListener("keydown", e => {
+  if (e.key !== "Escape") return;
+  if (document.querySelector(".modal-bg")) document.querySelector(".modal-bg").remove();
+  else if ($("live")) closeLive();
+  else closeDrawer();
+});
+
+async function pollDrawer() {
+  const dr = S.drawer;
+  if (!dr) return;
+  if (dr.type === "session") {
+    const s = await api(`/api/session?name=${encodeURIComponent(S.current)}&id=${dr.id}`);
+    if (S.drawer !== dr) return;
+    const info = S.detail?.sessions.find(x => x.id === dr.id);
+    $("dtitle").textContent = info ? info.title : dr.id;
+    fill($("dbody"), [
+      el("h4", {}, `Agents (${s.agents_total})`),
+      s.agents.length ? s.agents.map(a => el("div", {class: "agent"},
+        el("div", {class: "arow"}, typeChip(a.type), modelChip(a.model), statusChip(a.status),
+          a.outcome ? statusChip(a.outcome.toLowerCase()) : null,
+          el("span", {class: "muted small"}, `${ago(a.started)} | ${a.requests} calls | ${money(a.cost)}`)),
+        a.description ? el("div", {class: "small"}, a.description) : null,
+        a.last_action ? el("div", {class: "mono muted"}, a.last_action) : null))
+        : el("p", {class: "empty"}, "No subagents in this session."),
+      el("h4", {}, "Main thread, newest first"),
+      el("div", {class: "stream"}, s.events.slice().reverse().map(itemView))]);
+    return;
+  }
+  const r = await api(`/api/run?id=${dr.id}&since=${S.runNext}`);
+  if (S.drawer !== dr) return;
+  S.runNext = r.next;
+  const m = r.meta;
+  S.runSession = m.session_id;
+  if ($("rlive")) $("rlive").disabled = !m.session_id;
+  $("dtitle").textContent = m.task.split("\n")[0];
+  $("dchip").replaceChildren(statusChip(m.status));
+  $("rmeta").textContent = `${m.mode === "plan" ? "plan first" : "plan and execute"} | permissions: ${m.permission_mode} | started ${ago(m.created)}` + (m.cost_total ? ` | ${money(m.cost_total)}` : "") + ` | ${m.project_path}` + (m.paused_reason ? ` | paused: ${m.paused_reason}; Continue after the reset` : "") + (m.ended_reason ? ` | ${m.ended_reason}` : "");
+  fill($("rgit"), gitView(m, r.commits));
+  const files = m.attachments || [];
+  if (files.length !== S.attachCount) {
+    S.attachCount = files.length;
+    fill($("rattach"), files.map(n => el("a", {href: attachmentUrl(m.id, n), target: "_blank", title: n}, el("img", {src: attachmentUrl(m.id, n), alt: n}))));
+  }
+  const stream = $("rstream");
+  const atBottom = stream.scrollHeight - stream.scrollTop - stream.clientHeight < 40;
+  for (const it of r.items) stream.append(itemView(it));
+  if (r.items.length && atBottom) stream.scrollTop = stream.scrollHeight;
+  if (m.status !== S.runStatus) { S.runStatus = m.status; renderRunControls(m, r.stderr); }
+}
+function renderRunControls(m, stderr) {
+  const running = ["planning", "executing", "running", "pausing"].includes(m.status);
+  const blocksQueue = ["paused", "awaiting-approval", "interrupted"].includes(m.status);
+  const act = path => async () => {
+    try { await api(path, {run_id: m.id}); S.runStatus = null; await pollDrawer(); } catch (e) { alert(e.message); }
+  };
+  const stop = async () => { try { await api("/api/run/stop", {id: m.id}); } catch (e) { alert(e.message); } };
+  const markStopped = async () => {
+    try { await api("/api/run/stop", {id: m.id}); S.runStatus = null; await pollDrawer(); S.sig = ""; await loadDetail(); }
+    catch (e) { alert(e.message); }
+  };
+  const notes = el("textarea", {id: "rnotes", rows: 2, placeholder: m.status === "awaiting-approval" ? "Optional notes or changes to the plan (you can paste images here)" : "Follow-up message to this run's session (you can paste images here)"});
+  const pick = imagePicker();
+  notes.addEventListener("paste", pick.onPaste);
+  const send = kind => async () => {
+    try { await api("/api/run/message", {id: m.id, kind, text: notes.value, images: pick.payload()}); S.runStatus = null; await pollDrawer(); }
+    catch (e) { alert(e.message); }
+  };
+  fill($("rctl"), [
+    running ? el("div", {class: "actions"},
+      el("span", {class: "muted small"}, m.status === "pausing" ? "Pausing: the step that's running finishes first, then the run stops." : "Working. New events appear above as they happen."),
+      m.status === "pausing" ? el("button", {class: "btn", onclick: act("/api/continue")}, "Keep going")
+        : el("button", {class: "btn", disabled: !m.session_id || null, onclick: act("/api/pause")}, "Pause after current step"),
+      el("button", {class: "btn danger", onclick: stop}, "Stop now")) : null,
+    m.status === "failed" && stderr ? el("pre", {class: "mono bad"}, stderr) : null,
+    blocksQueue ? el("div", {class: "actions"},
+      el("button", {class: "btn danger", title: "Clear this run so queued tasks for this project can start", onclick: markStopped}, "Mark stopped")) : null,
+    !running && m.session_id ? [notes, pick.node, el("div", {class: "actions"},
+      ["paused", "stopped", "interrupted", "failed"].includes(m.status) ? el("button", {class: "btn primary", title: "Resume from the plan file", onclick: act("/api/continue")}, "Continue") : null,
+      m.status === "awaiting-approval" ? el("button", {class: "btn primary", onclick: send("approve")}, "Approve plan and execute") : null,
+      el("button", {class: "btn", onclick: send("message")}, "Send follow-up"))] : null]);
+}
+
+// ---------------------------------------------------------------- images
+function imagePicker() {
+  const list = [];
+  const thumbs = el("div", {class: "thumbs"});
+  const input = el("input", {type: "file", accept: "image/png,image/jpeg,image/gif,image/webp", multiple: true, style: "display:none"});
+  const render = () => fill(thumbs, list.map((img, i) => el("div", {class: "thumb"},
+    el("img", {src: img.data, alt: img.name, title: img.name}),
+    el("button", {class: "x", title: "Remove", onclick: () => { list.splice(i, 1); render(); }}, "x"))));
+  const add = files => {
+    for (const f of files) {
+      if (!/^image\/(png|jpeg|gif|webp)$/.test(f.type)) { alert(`${f.name || "That file"} isn't a PNG, JPEG, GIF or WebP image.`); continue; }
+      if (f.size > 10 * 1024 * 1024) { alert(`${f.name} is larger than 10 MB.`); continue; }
+      if (list.length >= 10) { alert("Attach at most 10 images."); break; }
+      const reader = new FileReader();
+      reader.onload = () => { list.push({name: f.name || `pasted-${list.length + 1}.png`, data: reader.result}); render(); };
+      reader.readAsDataURL(f);
+    }
+  };
+  input.addEventListener("change", () => { add([...input.files]); input.value = ""; });
+  const zone = el("div", {class: "drop", onclick: () => input.click()}, "Paste a screenshot (Ctrl+V), drop images here, or click to choose");
+  zone.addEventListener("dragover", e => { e.preventDefault(); zone.classList.add("over"); });
+  zone.addEventListener("dragleave", () => zone.classList.remove("over"));
+  zone.addEventListener("drop", e => { e.preventDefault(); zone.classList.remove("over"); add([...e.dataTransfer.files]); });
+  const onPaste = e => {
+    const files = [...(e.clipboardData?.items || [])].filter(i => i.kind === "file" && i.type.startsWith("image/")).map(i => i.getAsFile());
+    if (files.length) { e.preventDefault(); add(files); }
+  };
+  return {node: el("div", {}, zone, input, thumbs), list, onPaste, payload: () => list.map(({name, data}) => ({name, data}))};
+}
+const attachmentUrl = (runId, name) => `/api/attachment?id=${runId}&name=${encodeURIComponent(name)}`;
+
+// ---------------------------------------------------------------- models
+const options = (list, current) => [...new Set([...list, current].filter(Boolean))].map(v => el("option", {value: v, selected: v === current || null}, v));
+async function openModels() {
+  let r;
+  try { r = await api("/api/roles"); } catch (e) { return alert(e.message); }
+  let settings = null;
+  try { settings = await api("/api/settings"); } catch (e) { /* hide the Settings block below; roles still work */ }
+  const rows = Object.entries(r.roles).map(([key, role]) => el("tr", {},
+    el("td", {}, el("b", {}, r.labels[key])),
+    el("td", {}, el("select", {"data-role": key, "data-k": "model"}, options(r.models, role.model))),
+    el("td", {}, el("select", {"data-role": key, "data-k": "effort"}, options(r.efforts, role.effort))),
+    el("td", {class: "small muted title"}, r.info[key])));
+  const vs = el("select", {}, options(r.vscode_models, r.vscode_model));
+  const notif = settings ? el("input", {type: "checkbox", checked: settings.notifications}) : null;
+  const commit = settings ? el("input", {type: "checkbox", checked: settings.commit_steps}) : null;
+  const qmax = settings ? el("input", {type: "number", min: 1, max: 3, value: settings.queue_max_runs}) : null;
+  const bg = el("div", {class: "modal-bg", onclick: e => { if (e.target === bg) bg.remove(); }},
+    el("div", {class: "modal wide"},
+      el("h3", {}, "Models"),
+      el("p", {class: "small muted"}, "Which model and effort each role uses. Saving rewrites the agent files in ~/.claude/agents, and Claude Code picks the change up within seconds, in VS Code sessions and dashboard runs alike. Haiku ignores effort."),
+      el("div", {class: "tblwrap"}, el("table", {}, el("thead", {}, el("tr", {}, ["Role", "Model", "Effort", "What it does"].map(h => el("th", {}, h)))), el("tbody", {}, rows))),
+      el("label", {}, "VS Code default model: the planner in your VS Code sessions (settings.json \"model\"; same as /model)", vs),
+      r.installed ? null : el("p", {class: "bad small"}, "The orchestrator isn't installed; run python cco.py install so agent files exist."),
+      settings ? el("fieldset", {}, el("legend", {}, "Settings"),
+        el("label", {class: "opt"}, notif, "Windows notifications"),
+        el("label", {class: "opt"}, commit, "New tasks: work on a git branch and commit each reviewed step"),
+        el("label", {}, "Queued tasks running at once", qmax)) : null,
+      el("div", {class: "actions"}, el("button", {class: "btn", onclick: () => bg.remove()}, "Cancel"),
+        el("button", {class: "btn primary", onclick: async () => {
+          let q = null;
+          if (settings) {
+            const qv = qmax.value.trim();
+            if (!/^[1-3]$/.test(qv)) return alert("Queued tasks running at once must be 1, 2 or 3.");
+            q = +qv;
+          }
+          const roles = {};
+          bg.querySelectorAll("select[data-role]").forEach(s => { (roles[s.dataset.role] ||= {})[s.dataset.k] = s.value; });
+          try { await api("/api/roles", {roles, vscode_model: vs.value}); }
+          catch (e) { return alert(e.message); }
+          if (settings) {
+            try { await api("/api/settings", {notifications: notif.checked, commit_steps: commit.checked, queue_max_runs: q}); }
+            catch (e) { return alert(e.message); }
+          }
+          bg.remove(); setStatus("Models saved.");
+        }}, "Save"))));
+  document.body.append(bg);
+}
+$("modelsBtn").addEventListener("click", openModels);
+
+// ---------------------------------------------------------------- new task
+async function openNewTask() {
+  const d = S.detail;
+  let roles = null, settings = null;
+  try { roles = await api("/api/roles"); } catch (e) { /* the form still works with the server default */ }
+  try { settings = await api("/api/settings"); } catch (e) { /* defaults below; backend may not have it yet */ }
+  const commitDefault = settings ? settings.commit_steps : true;
+  const planner = roles ? roles.roles.planner : {model: "opus", effort: "xhigh"};
+  const pModel = el("select", {id: "nt-model"}, options(roles ? roles.models : ["opus", "sonnet"], planner.model));
+  const pEffort = el("select", {id: "nt-effort"}, options(roles ? roles.efforts : ["high", "xhigh", "max"], planner.effort));
+  const pick = imagePicker();
+  const commit = el("input", {type: "checkbox", id: "nt-commit", checked: commitDefault});
+  const taskBody = () => ({project_path: $("nt-path").value, task: $("nt-task").value,
+    mode: document.querySelector("input[name=nt-mode]:checked").value, permission_mode: $("nt-pm").value,
+    planner_model: pModel.value, planner_effort: pEffort.value, images: pick.payload(), commit_steps: commit.checked});
+  const bg = el("div", {class: "modal-bg", onclick: e => { if (e.target === bg) bg.remove(); }},
+    el("div", {class: "modal"},
+      el("h3", {}, "New task"),
+      el("label", {}, "Project folder", el("input", {id: "nt-path", value: d ? d.path : ""})),
+      el("label", {}, "What should be done?", el("textarea", {id: "nt-task", rows: 6, placeholder: "Describe the outcome, the constraints, and how to check it's right."})),
+      el("div", {class: "field"}, el("span", {}, "Images (optional): mockups, screenshots of the bug, diagrams"), pick.node),
+      el("fieldset", {}, el("legend", {}, "Mode"),
+        el("label", {class: "opt"}, el("input", {type: "radio", name: "nt-mode", value: "plan", checked: true}), "Plan first; I approve before any code changes (recommended)"),
+        el("label", {class: "opt"}, el("input", {type: "radio", name: "nt-mode", value: "full"}), "Plan and execute in one go")),
+      el("div", {class: "row2"}, el("label", {}, "Planner model for this run", pModel), el("label", {}, "Planner effort", pEffort)),
+      el("p", {class: "small muted"}, "Workers and reviewers use the models set under Models."),
+      el("label", {}, "Permissions", el("select", {id: "nt-pm"},
+        el("option", {value: "auto"}, "auto: safe actions run, risky ones are refused (recommended)"),
+        el("option", {value: "acceptEdits"}, "acceptEdits: file edits only; shell commands are refused"),
+        el("option", {value: "default"}, "default: anything that needs approval is refused"))),
+      el("label", {class: "opt"}, commit, "Work on a new git branch and commit each step after review"),
+      el("p", {class: "small muted"}, "The project switches to a new cco/... branch; nothing is pushed or merged."),
+      el("p", {class: "small muted"}, "Runs headless with this PC's Claude Code sign-in, so it uses your plan. It can't ask you questions mid-run; plan-first lets you check the plan before code changes."),
+      el("div", {class: "actions"}, el("button", {class: "btn", onclick: () => bg.remove()}, "Cancel"),
+        el("button", {class: "btn", onclick: async () => {
+          try { await api("/api/queue/add", taskBody()); bg.remove(); S.sig = ""; await loadDetail(); }
+          catch (e) { alert(e.message); }
+        }}, "Add to queue"),
+        el("button", {class: "btn primary", onclick: async () => {
+          try {
+            const meta = await api("/api/run/start", taskBody());
+            bg.remove(); S.sig = ""; await loadDetail(); openDrawer("run", meta.id);
+          } catch (e) { alert(e.message); }
+        }}, "Start"))));
+  bg.addEventListener("paste", pick.onPaste);
+  document.body.append(bg);
+  $("nt-task").focus();
+}
+
+// ---------------------------------------------------------------- live view (visualizer)
+const LIVE = {sid: null};
+const KINDS = [["edit", "edit"], ["read", "read / search"], ["run", "command"], ["agent", "agent"], ["report", "report"], ["other", "other"]];
+const fmtTok = n => n >= 1e6 ? (n / 1e6).toFixed(2) + "M" : n >= 1e3 ? (n / 1e3).toFixed(1) + "k" : String(n || 0);
+const shortPath = p => { if (!p) return ""; const parts = p.split(/[\\/]/); return parts.length > 3 ? ".../" + parts.slice(-3).join("/") : p; };
+const timeOf = ts => ts ? new Date(ts).toLocaleTimeString() : "";
+const agentOf = id => LIVE.agents.find(a => a.id === id);
+function openFold(key, summary, ...kids) {
+  const d = el("details", {open: !S.closed?.has(key) || null}, el("summary", {}, summary), kids);
+  d.addEventListener("toggle", () => { S.closed ||= new Set(); d.open ? S.closed.delete(key) : S.closed.add(key); });
+  return d;
+}
+
+function openLive(sid, runId) {
+  closeLive();
+  Object.assign(LIVE, {sid, run: runId || null, cursor: 0, events: new Map(), agents: [], data: null, filter: null,
+    tab: null, window: 30, treeSig: "", gitAt: 0, feedIds: new Set(), unseen: 0, away: 0, scrollPos: {}, busy: false});
+  const tab = (label, key) => el("button", {class: "btn", "data-tab": key, onclick: () => setTab(key)}, label,
+    el("span", {class: "badge", id: "badge-" + key, style: "display:none"}));
+  document.body.append(el("div", {class: "live", id: "live"},
+    el("div", {class: "lhead"},
+      el("span", {class: "dot", id: "lpulse"}), el("span", {id: "lchips"}), el("b", {id: "ltitle"}, "Live view"),
+      el("span", {class: "small muted", id: "lsum"}),
+      el("button", {class: "btn", id: "lpause", onclick: livePause}, "Pause after current step"),
+      el("button", {class: "btn", onclick: closeLive}, "Close")),
+    el("div", {class: "lbody"},
+      el("section", {class: "panel fill"},
+        el("h4", {}, "Agents", el("select", {class: "wsel", onchange: e => { LIVE.window = +e.target.value; renderLanes(); }},
+          [[10, "last 10 min"], [30, "last 30 min"], [120, "last 2 hours"], [0, "whole session"]].map(([v, l]) => el("option", {value: v, selected: v === 30 || null}, l)))),
+        el("div", {class: "legend"}, KINDS.map(([k, label]) => el("span", {}, el("i", {class: "k-" + k}), label)), el("span", {}, el("i", {class: "k-err"}), "failed")),
+        el("div", {class: "small muted"}, "Each tick is one action, placed by time. Click an agent for its modification history."),
+        el("div", {class: "scroll", id: "llanes"})),
+      el("section", {class: "panel fill"},
+        el("div", {class: "tabs"}, tab("Changes", "changes"), tab("All activity", "all"), tab("Working tree", "tree"), tab("Tokens & cost", "cost")),
+        el("div", {class: "scroll", id: "lpane"},
+          el("div", {id: "lfeed"}), el("div", {id: "ltree", style: "display:none"}), el("div", {id: "lcost", style: "display:none"}))))));
+  $("lpane").addEventListener("scroll", () => { if ($("lpane").scrollTop < 40) hidePill(); });
+  setTab("changes");
+  LIVE.timer = setInterval(() => pollLive().catch(e => setStatus("live view: " + e.message)), 1500);
+  pollLive(true).catch(e => setStatus("live view: " + e.message));
+}
+function closeLive() { clearInterval(LIVE.timer); LIVE.sid = null; $("live")?.remove(); }
+
+function setTab(key) {
+  const pane = $("lpane");
+  hidePill();
+  if (LIVE.tab) LIVE.scrollPos[LIVE.tab] = pane.scrollTop;
+  LIVE.tab = key;
+  document.querySelectorAll("#live [data-tab]").forEach(b => b.classList.toggle("on", b.dataset.tab === key));
+  const feed = key === "changes" || key === "all";
+  $("lfeed").style.display = feed ? "" : "none";
+  $("ltree").style.display = key === "tree" ? "" : "none";
+  $("lcost").style.display = key === "cost" ? "" : "none";
+  if (feed) { LIVE.away = 0; rebuildFeed(); }
+  if (key === "tree") { LIVE.gitAt = Date.now(); loadTree(); }
+  if (key === "cost") renderCost();
+  updateBadges();
+  pane.scrollTop = feed ? 0 : LIVE.scrollPos[key] || 0;
+}
+function updateBadges() {
+  const b = $("badge-changes");
+  if (!b) return;
+  b.textContent = LIVE.away;
+  b.style.display = LIVE.away ? "" : "none";
+}
+function selectAgent(id) {
+  LIVE.filter = LIVE.filter === id ? null : id;
+  renderLanes();
+  if (LIVE.tab === "changes" || LIVE.tab === "all") rebuildFeed(); else setTab("changes");
+  $("lpane").scrollTop = 0;
+}
+
+async function pollLive(force) {
+  const sid = LIVE.sid;
+  if (!sid || (LIVE.busy && !force)) return;
+  LIVE.busy = true;
+  try {
+    const r = await api(`/api/activity?session=${sid}&since=${LIVE.cursor}`);
+    if (LIVE.sid !== sid) return;
+    LIVE.cursor = r.cursor;
+    const added = [], updated = [];
+    for (const e of r.events) {
+      const old = LIVE.events.get(e.id);
+      if (!old) { LIVE.events.set(e.id, e); added.push(e); }
+      else if (e.error && !old.error) { LIVE.events.set(e.id, e); updated.push(e); }
+    }
+    if (LIVE.events.size > 3000) [...LIVE.events.keys()].slice(0, LIVE.events.size - 3000).forEach(k => LIVE.events.delete(k));
+    LIVE.agents = r.agents; LIVE.data = r;
+    renderLiveHead(); renderLanes();
+    if (LIVE.tab === "cost") renderCost();
+    if (force) rebuildFeed();
+    else if (LIVE.tab === "changes" || LIVE.tab === "all") { addToFeed(added); updated.forEach(replaceInFeed); }
+    else {
+      const n = added.filter(e => e.kind === "edit" && (!LIVE.filter || e.agent === LIVE.filter)).length;
+      if (n) { LIVE.away += n; updateBadges(); }
+    }
+    if (LIVE.tab === "tree" && Date.now() - LIVE.gitAt > 4000) { LIVE.gitAt = Date.now(); loadTree(); }
+    const pulse = $("lpulse");
+    if (pulse) { pulse.className = "dot live"; pulse.title = "Updated " + new Date().toLocaleTimeString(); }
+  } finally {
+    LIVE.busy = false;
+  }
+}
+// The server only knows "no log lines for 2 minutes". An agent that hasn't reported yet is usually running a long
+// command (build, tests) rather than stopped, and a planner that handed work out waits for its agents' reports.
+function liveStatus(a) {
+  const quietMin = a.last ? Math.max(1, Math.round((Date.now() - new Date(a.last)) / 60000)) : 0;
+  if (a.status === "stopped" && !a.outcome)
+    return ["quiet", `No new step for ${quietMin} min. Usually a long command (build, tests, screenshots); it turns "done" when it reports. If the run was stopped, it stays like this.`];
+  if (a.type === "planner" && a.status !== "running" && LIVE.agents.some(x => x !== a && (x.status === "running" || liveStatus(x)[0] === "quiet")))
+    return ["waiting", "Waiting for its agents to report"];
+  return [a.status, ""];
+}
+function renderLiveHead() {
+  const r = LIVE.data, running = LIVE.agents.filter(a => a.status === "running").length;
+  const quiet = LIVE.agents.filter(a => liveStatus(a)[0] === "quiet").length;
+  const tok = LIVE.agents.reduce((s, a) => s + Object.values(a.tokens || {}).reduce((x, y) => x + y, 0), 0);
+  $("ltitle").textContent = r.title || LIVE.sid;
+  fill($("lchips"), [r.paused ? statusChip("paused") : null, running ? statusChip("running") : null]);
+  $("lsum").textContent = `${running} running now${quiet ? `, ${quiet} quiet (long command)` : ""} | ${LIVE.agents.length} used so far (incl. planner) | ${fmtTok(tok)} tokens, ${money(LIVE.agents.reduce((s, a) => s + (a.cost || 0), 0))} for the whole run`;
+  $("lpause").textContent = r.paused ? "Continue" : "Pause after current step";
+}
+function renderLanes() {
+  const now = Date.now();
+  const firsts = LIVE.agents.map(a => +new Date(a.first || now));
+  const t0 = LIVE.window ? now - LIVE.window * 60000 : Math.min(now - 60000, ...firsts);
+  const span = Math.max(1, now - t0);
+  const byAgent = {};
+  for (const e of LIVE.events.values()) if (e.kind !== "text") (byAgent[e.agent] ||= []).push(e);
+  fill($("llanes"), LIVE.agents.map(a => el("div", {class: "lane" + (LIVE.filter === a.id ? " sel" : ""), onclick: () => selectAgent(a.id)},
+    el("div", {class: "who"}, (([s, why]) => { const c = statusChip(s); if (why) c.title = why; return c; })(liveStatus(a)),
+      typeChip(a.type), modelChip(a.model), a.outcome ? statusChip(a.outcome.toLowerCase()) : null,
+      el("span", {class: "small desc", title: a.description}, a.description)),
+    el("div", {class: "track"}, (byAgent[a.id] || []).filter(e => +new Date(e.ts) >= t0).map(e =>
+      el("span", {class: `tick k-${e.kind}${e.error ? " k-err" : ""}`, style: `left:${(100 * (new Date(e.ts) - t0) / span).toFixed(2)}%`,
+        title: `${timeOf(e.ts)}  ${e.tool}: ${e.text}${e.error ? "  (failed)" : ""}`}))),
+    el("div", {class: "doing"}, a.doing ? `${a.status === "running" ? "Now" : "Last"}: ${a.doing}` : ""))));
+}
+function diffLines(oldText, newText) {
+  const a = oldText ? oldText.split("\n") : [], b = newText ? newText.split("\n") : [];
+  let s = 0;
+  while (s < a.length && s < b.length && a[s] === b[s]) s++;
+  let t = 0;
+  while (t < a.length - s && t < b.length - s && a[a.length - 1 - t] === b[b.length - 1 - t]) t++;
+  const out = [...a.slice(Math.max(0, s - 2), s).map(l => [" ", l]), ...a.slice(s, a.length - t).map(l => ["-", l]),
+    ...b.slice(s, b.length - t).map(l => ["+", l]), ...a.slice(a.length - t, a.length - t + 2).map(l => [" ", l])];
+  return out.length > 300 ? [...out.slice(0, 300), [" ", `... ${out.length - 300} more lines`]] : out;
+}
+function changeCard(e) {
+  const a = agentOf(e.agent);
+  return el("div", {class: "change"},
+    el("div", {class: "ch"}, el("span", {class: "muted"}, timeOf(e.ts)), a ? typeChip(a.type) : null, el("span", {class: "chip"}, e.tool),
+      el("span", {class: "file", title: e.file}, shortPath(e.file)), e.write ? el("span", {class: "muted"}, `${e.lines} lines written`) : null,
+      e.replace_all ? el("span", {class: "muted"}, "all occurrences") : null, e.error ? el("span", {class: "chip st-failed", title: e.error}, "failed") : null),
+    el("pre", {class: "diff"}, (e.diff || []).flatMap((d, i) => [i ? el("span", {class: "d-hunk"}, "...") : null,
+      ...diffLines(d.old, d.new).map(([t, l]) => el("span", {class: t === "+" ? "d-add" : t === "-" ? "d-del" : "d-ctx"}, (t === " " ? "  " : t + " ") + l))])));
+}
+function activityRow(e) {
+  const a = agentOf(e.agent);
+  return el("div", {class: "ev tool"}, el("span", {class: "muted small"}, timeOf(e.ts)), a ? typeChip(a.type) : null,
+    el("span", {class: "tname"}, e.tool), el("span", {class: "mono"}, e.text), e.error ? el("span", {class: "chip st-failed", title: e.error}, "failed") : null);
+}
+// The feed is newest-first. New items are inserted, never re-rendered, so scrolling and reading aren't disturbed:
+// at the top the view follows new items; scrolled down, it holds still and shows an "N new above" pill instead.
+const feedMatch = e => (!LIVE.filter || e.agent === LIVE.filter) && (LIVE.tab === "all" ? e.kind !== "text" : e.kind === "edit");
+function feedNode(e) {
+  const node = e.kind === "edit" ? changeCard(e) : activityRow(e);
+  node.dataset.id = e.id;
+  node.dataset.ts = e.ts || "";
+  return node;
+}
+function emptyFeed() {
+  return el("p", {class: "empty"}, LIVE.tab === "all" ? "No activity yet." : "No file changes yet. Edits show up here the moment an agent makes them.");
+}
+function renderFeedHead() {
+  const head = $("lfeedhead");
+  if (!head) return;
+  const agent = agentOf(LIVE.filter);
+  const files = {};
+  for (const e of LIVE.events.values()) if (e.kind === "edit" && e.file && (!LIVE.filter || e.agent === LIVE.filter)) files[e.file] = (files[e.file] || 0) + 1;
+  fill(head, [
+    agent ? el("div", {class: "actions"}, el("b", {}, `History: ${agent.type}${agent.description ? " - " + agent.description : ""}`),
+      el("button", {class: "btn", onclick: () => selectAgent(agent.id)}, "Show all agents")) : null,
+    Object.keys(files).length ? el("div", {class: "files"}, Object.entries(files).map(([f, n]) => el("span", {class: "chip mono", title: f}, `${shortPath(f)} x${n}`))) : null]);
+}
+function rebuildFeed() {
+  const evs = [...LIVE.events.values()].filter(feedMatch).sort((x, y) => (y.ts || "").localeCompare(x.ts || "")).slice(0, 200);
+  LIVE.feedIds = new Set(evs.map(e => e.id));
+  LIVE.unseen = 0;
+  fill($("lfeed"), [el("div", {id: "lfeedhead"}), el("div", {id: "lfeeditems"}, evs.length ? evs.map(feedNode) : emptyFeed())]);
+  renderFeedHead();
+}
+function addToFeed(newEvents) {
+  const box = $("lfeeditems");
+  const fresh = newEvents.filter(e => feedMatch(e) && !LIVE.feedIds.has(e.id)).sort((x, y) => (x.ts || "").localeCompare(y.ts || ""));
+  if (!box || !fresh.length) return;
+  box.querySelector(":scope > .empty")?.remove();
+  const pane = $("lpane"), following = pane.scrollTop < 40, before = box.offsetHeight;
+  for (const e of fresh) {
+    const node = feedNode(e);
+    node.classList.add("flash");
+    LIVE.feedIds.add(e.id);
+    let ref = box.firstElementChild;  // keep newest-first order even when a parallel agent's event arrives late
+    while (ref && (ref.dataset.ts || "") > (e.ts || "")) ref = ref.nextElementSibling;
+    box.insertBefore(node, ref);
+  }
+  while (box.children.length > 200) { LIVE.feedIds.delete(box.lastElementChild.dataset.id); box.lastElementChild.remove(); }
+  if (following) pane.scrollTop = 0;
+  else { pane.scrollTop += box.offsetHeight - before; LIVE.unseen += fresh.length; showPill(); }
+  renderFeedHead();
+}
+function replaceInFeed(e) {
+  const old = [...($("lfeeditems")?.children || [])].find(n => n.dataset.id === e.id);
+  if (old) old.replaceWith(feedNode(e));
+}
+function showPill() {
+  let pill = $("lpill");
+  if (!pill) {
+    pill = el("button", {class: "newpill", id: "lpill", onclick: () => { $("lpane").scrollTo({top: 0, behavior: "smooth"}); hidePill(); }});
+    $("lpane").prepend(pill);
+  }
+  pill.textContent = `${LIVE.unseen} new ${LIVE.tab === "all" ? "event" : "change"}${LIVE.unseen === 1 ? "" : "s"} above`;
+}
+function hidePill() { LIVE.unseen = 0; $("lpill")?.remove(); }
+const gitClass = l => l.startsWith("diff --git") ? "d-file" : l.startsWith("@@") ? "d-hunk"
+  : l.startsWith("+") && !l.startsWith("+++") ? "d-add" : l.startsWith("-") && !l.startsWith("---") ? "d-del" : "d-ctx";
+async function loadTree() {
+  const sid = LIVE.sid;
+  try {
+    const g = await api(`/api/git?session=${sid}`);
+    if (LIVE.sid !== sid) return;
+    const sig = JSON.stringify(g);
+    if (sig === LIVE.treeSig) return;
+    LIVE.treeSig = sig;
+    if (!g.git) return fill($("ltree"), el("p", {class: "empty"}, `${g.cwd} isn't a git repository, so there's no working-tree diff. The Changes panel still shows every edit.`));
+    const blocks = g.diff ? g.diff.split(/^(?=diff --git )/m).filter(Boolean) : [];
+    const untracked = g.status.filter(s => s.startsWith("??"));
+    fill($("ltree"), [
+      el("div", {class: "small muted"}, `branch ${g.branch} | ${g.stat || "no changes to tracked files"}${untracked.length ? ` | ${untracked.length} new file(s)` : ""}`),
+      g.status.length ? el("div", {class: "files"}, g.status.map(s => el("span", {class: "chip mono"}, s.trim()))) : null,
+      blocks.map(b => {
+        const name = (b.match(/^diff --git a\/(.+?) b\//) || [null, "file"])[1];
+        return openFold(`tree:${sid}:${name}`, name, el("pre", {class: "diff"}, b.replace(/\n$/, "").split("\n").map(l => el("span", {class: gitClass(l)}, l))));
+      }),
+      untracked.length ? el("p", {class: "small muted"}, "New (untracked) files aren't in git diff; their content shows in the Changes panel.") : null]);
+  } catch (e) { fill($("ltree"), el("p", {class: "empty"}, e.message)); }
+}
+function renderCost() {
+  const cols = [["in", "Input"], ["write5m", "Cache write 5m"], ["write1h", "Cache write 1h"], ["read", "Cache read"], ["out", "Output"]];
+  const tot = {};
+  let totalCost = 0;
+  const rows = LIVE.agents.map(a => {
+    cols.forEach(([k]) => { tot[k] = (tot[k] || 0) + (a.tokens?.[k] || 0); });
+    totalCost += a.cost || 0;
+    return el("tr", {}, el("td", {}, typeChip(a.type), " ", el("span", {class: "small"}, (a.description || "").slice(0, 48)),
+        a.partial ? el("span", {class: "muted small", title: "Very long transcript: only its recent part is loaded here"}, " (recent part)") : null),
+      el("td", {}, modelChip(a.model)),
+      cols.map(([k]) => el("td", {title: `${(a.tokens?.[k] || 0).toLocaleString()} tokens at $${(a.rates?.[k] ?? 0).toFixed(2)} per million`}, fmtTok(a.tokens?.[k] || 0))),
+      el("td", {}, money(a.cost)));
+  });
+  const rates = {};
+  for (const a of LIVE.agents) if (a.model && a.rates?.in) rates[a.model] = a.rates;
+  fill($("lcost"), [
+    el("div", {class: "tblwrap"}, el("table", {class: "costtbl"},
+      el("thead", {}, el("tr", {}, ["Agent", "Model", ...cols.map(c => c[1]), "Cost"].map(h => el("th", {}, h)))),
+      el("tbody", {}, rows, el("tr", {class: "total"}, el("td", {}, el("b", {}, "Total")), el("td", {}),
+        cols.map(([k]) => el("td", {}, el("b", {}, fmtTok(tot[k] || 0)))), el("td", {}, el("b", {}, money(totalCost))))))),
+    el("p", {class: "small muted"}, "Price per million tokens: " + (Object.entries(rates).map(([m, r]) =>
+      `${m} input $${r.in}, output $${r.out}, cache write $${r.write5m.toFixed(2)} (5 min) / $${r.write1h.toFixed(2)} (1 h), cache read $${r.read.toFixed(2)}`).join("; ") || "-")
+      + ". Figures come from the session logs: input and cache tokens are exact, but the logs under-record output (thinking) tokens, so treat totals as a lower bound. On a subscription these are a proxy for plan usage, not a bill.")]);
+}
+async function livePause() {
+  const body = {session_id: LIVE.sid, run_id: LIVE.run || undefined};
+  try {
+    if (LIVE.data?.paused) {
+      await api("/api/continue", body);
+      if (!LIVE.run) alert("Unpaused. In VS Code, type continue in that session to pick up where it stopped.");
+    } else {
+      await api("/api/pause", body);
+    }
+    await pollLive();
+  } catch (e) { alert(e.message); }
+}
+
+// ---------------------------------------------------------------- loop
+let tick = 0;
+setInterval(async () => {
+  tick++;
+  if (document.hidden || S.busy) return;
+  S.busy = true;
+  try {
+    if (tick % 8 === 0) await loadProjects();
+    if (!LIVE.sid) {  // while the live view is open it covers the page and refreshes itself
+      if (S.current && tick % 2 === 0) await loadDetail();
+      if (S.drawer && (S.drawer.type === "session" ? tick % 2 === 0 : ["planning", "executing", "running", "pausing", null].includes(S.runStatus) || tick % 5 === 0)) await pollDrawer();
+    }
+  } catch (e) { setStatus("refresh failed: " + e.message); }
+  S.busy = false;
+}, 2000);
+(async () => {
+  const hash = location.hash;  // read once: selecting the project rewrites it
+  const wantModels = /(^#|&)models$/.test(hash);
+  const m = hash.match(/p=([^&]+)/);
+  const run = hash.match(/r=([0-9a-f]{12})/);
+  const liveSid = hash.match(/s=([0-9a-f-]{36})/);
+  await loadProjects();
+  if (m) await selectProject(decodeURIComponent(m[1]));
+  else if (run) {
+    try {
+      const rr = await api(`/api/run?id=${run[1]}`);
+      const norm = p => (p || "").replace(/\\/g, "/").toLowerCase().replace(/\/+$/, "");
+      const proj = S.projects.find(p => norm(p.path) === norm(rr.meta.project_path));
+      if (proj) await selectProject(proj.name);
+      else setStatus(`Couldn't find a project in the list for run ${run[1]} (${rr.meta.project_path}).`);
+    } catch (e) { setStatus(`Couldn't open run ${run[1]}: ${e.message}`); }
+  }
+  if (S.current && run) openDrawer("run", run[1]);
+  if (liveSid) openLive(liveSid[1], run ? run[1] : null);
+  if (wantModels) openModels();
+})();
+</script>
+</body>
+</html>
