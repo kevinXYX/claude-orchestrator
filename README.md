@@ -1,0 +1,143 @@
+# Claude Orchestrator
+
+Makes a Claude Max plan last longer without lowering the quality bar. A planner (Opus by default) plans and decides, coders (Sonnet by default) write the code, reviewers (Opus by default) check every step, and the expensive main conversation stays small. Every role's model is yours to change.
+
+## Why it's built this way
+
+Measured from local Claude Code logs, Sept 5 to Oct 5 2026, at API list prices (Anthropic doesn't publish how plan limits are weighted, so this is a proxy):
+
+- 80% of usage was the main Opus conversation. Its median request carried 404k tokens of context, and every tool call re-sends all of it.
+- Five sessions that stayed open for weeks accounted for 83% of usage.
+- 15% went to reloading big contexts after more than an hour idle (423 times, 557k tokens each on average).
+- Subagents were 20%. Moving all of them to Sonnet would only have saved about 7%.
+
+So the tool keeps the main context small (workers read and edit in their own fresh contexts), caps how large a session gets (the 400k cap alone removes at least 23% of last month's usage), and stops accidental reloads of idle sessions. The cheaper coding model is part of it, not the core, which is why you can move coders back to Opus and keep most of the savings.
+
+## Install
+
+```
+python cco.py install            # --dry-run first if you want to see the changes
+```
+
+| Piece | Where | What it does |
+|---|---|---|
+| `scout` agent | `~/.claude/agents/scout.md` | Read-only. Finds code and returns file:line maps instead of file contents. |
+| `coder` agent | `~/.claude/agents/coder.md` | Implements one planned low/medium-risk step, runs its check, reports briefly. Can't commit or weaken tests. |
+| `senior-coder` agent | `~/.claude/agents/senior-coder.md` | Same contract, for high-risk steps (auth, money, migrations, production SQL, concurrency, public APIs) and escalations. |
+| `reviewer` agent | `~/.claude/agents/reviewer.md` | Read-only. Reviews each step against its spec and runs its checks. |
+| `final-reviewer` agent | `~/.claude/agents/final-reviewer.md` | Read-only. Final gate over the whole change against the plan's Acceptance list. |
+| `orchestrate` skill | `~/.claude/skills/orchestrate/` | The plan, dispatch, review, finish loop. Claude uses it on its own for multi-file coding work; you can also type `/orchestrate <task>`. |
+| CLAUDE.md block | `~/.claude/CLAUDE.md` | Four lines telling the main conversation to orchestrate and keep its context lean. |
+| Cost guard hook | `~/.claude/orchestrator/hooks/` | Holds a message that would reload a large session whose cache expired (see below). |
+| Pause gate hook | `~/.claude/orchestrator/hooks/` | While a session is paused from the dashboard, blocks new agent launches so it stops after the current step. |
+| `autoCompactWindow` | `~/.claude/settings.json` | 400000. Sessions compact at 400k instead of about 967k. |
+| `CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS` | `~/.claude/settings.json` env | 3 (from `max_concurrent_agents`). Claude Code refuses agent launches beyond it. |
+| `CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS` | `~/.claude/settings.json` env | 3 hours. Headless runs otherwise end 600 s after the planner's turn ends and kill agents still working. |
+
+Your previous settings.json is backed up to `~/.claude/orchestrator/backups/<time>/` on every install. Open a new Claude Code session afterwards so the new agents are picked up.
+
+## Choosing models per role
+
+| Role | Default | Agent |
+|---|---|---|
+| Planner (main thread) | opus, xhigh | the session itself |
+| Scout | sonnet, medium | `scout` |
+| Coder | sonnet, xhigh | `coder` |
+| Senior coder | opus, xhigh | `senior-coder` |
+| Step reviewer | opus, xhigh | `reviewer` |
+| Final reviewer | opus, xhigh | `final-reviewer` |
+
+Change them any of these ways; Claude Code picks up agent changes within seconds:
+
+- Dashboard: **Models** button (top right). It also sets the VS Code default model.
+- Command line:
+  ```
+  python cco.py roles                         # show
+  python cco.py roles coder opus high         # role, model, optional effort
+  python cco.py roles scout haiku
+  python cco.py roles vscode sonnet[1m]       # the planner in your VS Code sessions (same as /model)
+  ```
+- For one dashboard run: pick the planner model and effort in **New task**.
+- For one project: add a line to that project's CLAUDE.md, such as `orchestrator: senior-coder for every step`. The skill treats project rules as overriding.
+
+Models: `opus`, `sonnet`, `haiku`, `fable`, `inherit` (same as the main thread), or a full model id. Efforts: `low`, `medium`, `high`, `xhigh`, `max` (Haiku ignores effort). In VS Code sessions the planner is whatever model the session runs (`/model`); the Planner row applies to dashboard runs.
+
+## Daily use
+
+1. **In VS Code, as usual.** Give Claude the task. For multi-file coding work it writes a plan to `~/.claude/orchestrator/plans/<project>/`, sends coders to implement the steps, has the reviewer check each step and the final reviewer check the whole change, and reports back with test evidence.
+2. **Dashboard:** double-click **Claude Orchestrator** on the desktop (or `Claude Orchestrator.cmd` in this folder, or `python cco.py ui`). It opens http://127.0.0.1:8765 in your browser. The page only works while the small dashboard window is open; it can stay minimized. Launching it again while it's running just reopens the page. `python cco.py autostart on` starts it minimized every time you sign in to Windows (`autostart off` undoes it; `uninstall` removes it too). A run that was working when the PC shut down shows as interrupted; click **Continue** to resume it from its plan file.
+   - The left column lists every project you've used Claude Code in, plus every git repo under `~/source/repos` (change with `project_roots` in config.json). Sessions started in another folder (say your home folder) that worked in a repo also show up under that repo, marked "from <folder>".
+   - **Tasks** shows each plan with live step status (todo, coding, review, fixing, done, blocked) and its log.
+   - **Sessions** shows context size, whether the cache is warm or cold, and running agents. Click a row to open the **Live view**.
+   - **New task** starts a headless run in that project: plan first, you read the plan and approve (optionally with notes), then it executes. Paste (Ctrl+V), drop or pick up to 10 images (mockups, bug screenshots); they're saved with the run, and the planner passes their paths to every agent that needs them. You can pause, stop, continue and send follow-ups (with images) afterwards. It uses this PC's Claude Code sign-in, so it counts against your plan; there is nothing extra to connect.
+   - **Live view** (any session, or **Live view** in a run), refreshed every 1.5 seconds. Left: one lane per agent with a tick for every action over time (edits, reads, commands, agent launches, reports, failures) and what it's doing now; click a lane for that agent's modification history. Right, in tabs: **Changes** streams every file edit as a diff the moment it happens, newest on top (if you've scrolled down to read, it holds still and shows "N new changes above"); **All activity**; **Working tree** (the project's current `git diff`); **Tokens & cost** per agent with the price per million tokens.
+   - **Pause after current step** (Live view or run panel): the step that's running finishes, then no new agent starts; the planner records where it stopped in the plan file. **Continue** resumes a dashboard run from the plan file, checking for half-finished changes first. For a VS Code session, Continue lifts the pause, then you type "continue" in VS Code. **Stop now** ends a run immediately; Continue works after that too.
+   - **Add to queue** (in New task) lines tasks up instead of starting them. The project page shows the **Queue** with why each task is waiting; reorder with the arrows or remove one. A queued task starts when its project has no run that is running, paused, waiting for approval or interrupted, fewer than "Queued tasks running at once" runs are going (Models > Settings, default 1), and plan usage is under the wrap-up threshold. **Mark stopped** clears a paused, interrupted or awaiting run that is holding up the queue.
+   - **Git branch per run** (on by default, a checkbox in New task): the run switches the project to a new `cco/<task>-<id>` branch and the planner commits each step after it passes review, with only that step's files (files you had changed before the run are left alone). Nothing is pushed or merged; the run panel lists the branch and its commits, and you merge when you're happy. Runs in a repo with no commits, a merge in progress, or another active run in the same project skip branching and say why. A queued task that starts after another run in the same project branches from where that run left the project, so its commits build on the earlier ones.
+   - **Notifications** (Models > Settings): a Windows notification when a run needs your approval, pauses for the usage limit, finishes, fails or is cut off, and when a queued task starts or can't start. Click it to open the run.
+   - **Quality, last 7 days** on the project page: the reviewers' PASS/FIX/ESCALATE verdicts and the coders' DONE/PARTIAL/BLOCKED reports. If the reviewer sends back 40% or more of the steps while the coder role isn't Opus, it suggests trying Opus for coders.
+3. **Weekly:** `python cco.py report` compares the last 7 days with the 7 before: totals, main-thread context, reloads after idle, limit hits, usage by agent and model, and quality signals.
+
+## How quality is protected
+
+- The planner makes every judgment call: the plan, risk ratings and final sign-off. Reviews and the final gate run on Opus by default.
+- Every step gets an independent review against the plan's spec, with the tests run, and the whole change gets a final review against the Acceptance list. A step is never marked done on the coder's word.
+- Specs are executable: every step lists concrete examples (input to expected output, edge cases included), and each one becomes a test.
+- Tests first: coders write the tests from the spec, watch them fail for the expected reason, then implement until they pass, and report both runs.
+- Cheap checks before expensive review: reviewers re-run build and tests first and send failures straight back, so Opus review time goes to code that works.
+- Project lessons: when a review catches a mistake later tasks would repeat, the planner adds one line to `~/.claude/orchestrator/lessons/<project>.md` and carries it into future plans.
+- High-risk steps go to `senior-coder`. After two failed review rounds a step escalates to `senior-coder` too.
+- Coders stop and ask (BLOCKED) instead of guessing, stay inside the files they were given, and can't commit, push or weaken tests.
+- Small changes (one or two files, about 60 lines) skip the machinery entirely.
+- Project rules in CLAUDE.md or memory override the workflow and get copied into every brief.
+
+**Measuring it:** every review verdict (PASS / FIX / ESCALATE) and coder status (DONE / PARTIAL / BLOCKED) is counted in `cco.py report`, and the dashboard shows them per agent. A high FIX rate on one project means Sonnet is struggling there: give that project a `senior-coder for every step` rule, or move the coder role to Opus. The context and idle-reload savings stay either way.
+
+## Cost guard
+
+When a session holds 250k+ tokens and has been idle for 60+ minutes, its prompt cache has expired, and the next message re-uploads everything at the cache-write rate (40x a normal step on Opus 5.5). The guard holds that one message, shows the cost, and saves your text to `~/.claude/orchestrator/held/`. Then:
+
+- send any message within 15 minutes to continue as-is,
+- or run `/compact`, or `/clear` and continue from the plan file.
+
+Slash commands and headless runs (`claude -p`, dashboard runs) are never held. If anything goes wrong inside the hook, your message goes through. To switch it off: set `"guard_mode": "off"` in `~/.claude/orchestrator/config.json`, or set `CCO_GUARD=off` in the environment of an automated session.
+
+## Settings
+
+`~/.claude/orchestrator/config.json`:
+
+| Key | Default | Meaning |
+|---|---|---|
+| `roles` | see above | Model and effort per role (use the dashboard or `cco.py roles` so the agent files are rewritten) |
+| `guard_mode` | `block` | `block` or `off` |
+| `guard_min_context` | 250000 | Only guard sessions at least this large (tokens) |
+| `guard_idle_minutes` | 60 | Idle time after which the cache counts as expired |
+| `guard_resubmit_minutes` | 15 | After a hold, messages within this window go through |
+| `auto_compact_window` | 400000 | Applied on install when settings.json has no `autoCompactWindow` |
+| `project_roots` | `["~/source/repos"]` | Folders whose git repos are listed in the dashboard even without sessions |
+| `max_concurrent_agents` | 3 | Agents a session may run at once (applied on install) |
+| `wrapup_at_percent` | 95 | Plan usage at which runs and sessions wrap up and queued tasks wait |
+| `notifications` | `true` | Windows notifications for runs and the queue (Models > Settings) |
+| `commit_steps` | `true` | Default for "work on a git branch and commit each reviewed step" in New task |
+| `queue_max_runs` | 1 | Queued tasks that may run at once, 1-3 (runs you start yourself count too) |
+
+**About the cost figures:** a run's total in the run list comes from Claude Code itself. Per-agent figures in the Live view come from the session logs: input and cache tokens are exact, but the logs under-record output (thinking) tokens, so treat them as a lower bound. All dollar amounts are API list prices, a proxy for plan usage.
+
+To change the compact window later: `python cco.py install --compact-window 300000`, or `/autocompact 300k` inside Claude Code.
+
+Optional, not set by default: `CLAUDE_CODE_SUBAGENT_MODEL=sonnet` in settings.json `env` moves ad-hoc subagents (general-purpose, workflow agents) to Sonnet too, saving about 7% more but also moving reviews done by those agents off Opus.
+
+## Uninstall
+
+```
+python cco.py uninstall
+```
+
+Removes the agents, skill, hook and CLAUDE.md block, and puts back the `autoCompactWindow` value you had. Plans, held messages, the guard log, backups and config stay in `~/.claude/orchestrator/`.
+
+## Files
+
+- `cco.py`: install, uninstall, status, roles, report, ui
+- `ui_server.py`, `ui/index.html`: the dashboard (Python standard library only, listens on 127.0.0.1, every action needs the page's token)
+- `agents/`, `skills/`, `hooks/`, `claude_md_block.md`, `config.json`: what gets installed (agent model/effort lines and the skill's Models list are filled in from the roles)
+- `tests/`: `python -m unittest discover -s tests`
