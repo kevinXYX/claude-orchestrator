@@ -144,6 +144,16 @@ Settings are in the `team` block of config.json. Every key is optional.
 | `retry_delay_seconds` | `120` | Wait before retrying a failed scheduled run |
 | `max_attempts` | `2` | Runs per scheduled slot, the first one included |
 
+## Showing the dev team's real work
+
+`python cco.py showcase [--days N] [--out PATH]` writes one self-contained page that summarises what the planner, coders and reviewers did on chosen projects: tasks and steps from the plan files, agent runs by role, review verdicts and the newest tasks of each project. It reads `showcase.json` in the orchestrator home (`~/.claude/orchestrator`), never in the repo. Copy `docs/showcase.example.json` there and list your projects.
+
+- `"show_titles": false` masks a project: it appears under its alias with counts and dates only, and its tasks are listed as "Task 12" with no title, file name or code.
+- `never_show` lists names that must never appear. A task title of a shown project that contains one is replaced by "(title hidden)". Before writing, the whole page is checked for those names, the masked projects' folder names, your home path and user name, drive paths and e-mail addresses. If anything matches, nothing is written.
+- The page goes to `~/.claude/orchestrator/showcase/index.html` by default. An `--out` inside the repo is refused, so the page and the config can't be committed by accident.
+
+An agent run counts for a project only when its brief names that project's plan file, so runs started without a plan are not counted. Run counts only reach back as far as Claude Code keeps transcripts.
+
 ## How quality is protected
 
 - The planner makes every judgment call: the plan, risk ratings and final sign-off. Reviews and the final gate run on Opus by default.

@@ -8,6 +8,7 @@
   python cco.py ui [--port 8765] [--no-browser]
   python cco.py autostart [on|off]             start the dashboard when you sign in to Windows
   python cco.py team seed|status               bot team demo: reset the fictional data / count the queued messages
+  python cco.py showcase [--days N] [--out PATH]   write a self-contained HTML page of the dev team's work, clients masked
 """
 import argparse
 import glob
@@ -538,6 +539,15 @@ OUTCOME = re.compile(r"\b(?:VERDICT|STATUS):\s*\**\s*(PASS|FIX|ESCALATE|DONE|PAR
 GRADED = ("reviewer", "design-reviewer", "final-reviewer", "coder", "senior-coder")
 
 
+def block_outcome(block):
+    """(is_handback, outcome) for one assistant content block: the verdict or status named in a SubagentHandback
+    message or in plain text, else None. Shared by scan and the showcase page."""
+    handback = block.get("name") == "SubagentHandback"
+    text = (block.get("input") or {}).get("message") if handback else block.get("text")
+    m = OUTCOME.search(text) if isinstance(text, str) else None
+    return handback, (m.group(1) if m else None)
+
+
 def scan(since):
     """Usage rows, limit hits and agent outcomes (review verdicts, coder statuses) since a time."""
     root = os.path.join(CLAUDE, "projects")
@@ -575,14 +585,12 @@ def scan(since):
                     if agent in GRADED:
                         # Count the formal handback; a verdict only in plain text counts once per file, as a fallback.
                         for c in msg.get("content") or []:
-                            handback = c.get("name") == "SubagentHandback"
-                            text = (c.get("input") or {}).get("message") if handback else c.get("text")
-                            m = OUTCOME.search(text) if isinstance(text, str) else None
-                            if m and handback and c.get("id") not in graded:
+                            handback, found = block_outcome(c)
+                            if found and handback and c.get("id") not in graded:
                                 graded.add(c.get("id"))
-                                handbacks.append({"ts": ts, "agent": agent, "outcome": m.group(1), "project": parts[0]})
-                            elif m and not handback:
-                                last_text = {"ts": ts, "agent": agent, "outcome": m.group(1), "project": parts[0]}
+                                handbacks.append({"ts": ts, "agent": agent, "outcome": found, "project": parts[0]})
+                            elif found and not handback:
+                                last_text = {"ts": ts, "agent": agent, "outcome": found, "project": parts[0]}
                     u = msg.get("usage")
                     key = (msg.get("id"), o.get("requestId"))
                     if not u or key in seen:
@@ -799,6 +807,17 @@ def team_cmd(args):
         print(f"{status}: {counts[status]}")
 
 
+def showcase_cmd(args):
+    """Write the real-work showcase page (see showcase.py). Reads and writes only under the orchestrator home."""
+    import showcase
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="replace")
+    code = showcase.run(ORCH, CLAUDE, REPO, args.days, args.out, block_outcome)
+    if code:
+        sys.exit(code)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -826,13 +845,19 @@ def main():
     p.add_argument("action", choices=["seed", "status", "trace"])
     p.add_argument("run", nargs="?", help="trace: the run id, or the path of a run folder")
     p.add_argument("--out", help="trace: folder for trace.md and events.sanitized.jsonl (default: trace-<run id> here)")
+    p = sub.add_parser("showcase", help="write a self-contained HTML page of the dev team's real work, client projects masked",
+                       description="Reads <orchestrator home>/showcase.json (see docs/showcase.example.json) and writes one HTML "
+                       "page, by default <orchestrator home>/showcase/index.html. Exit 2 and nothing written if the config is "
+                       "wrong, --out is inside this repo, or anything identifying slips into the page.")
+    p.add_argument("--days", type=int, help="count only agent runs from the last N days (default: every transcript on disk)")
+    p.add_argument("--out", help="where to write the page (default: <orchestrator home>/showcase/index.html; never inside the repo)")
     args = ap.parse_args()
     if args.cmd == "ui":
         import ui_server
         ui_server.serve(args.port, not args.no_browser)
         return
     {"install": install, "uninstall": uninstall, "status": status, "report": report, "roles": roles_cmd,
-     "autostart": autostart_cmd, "team": team_cmd}[args.cmd](args)
+     "autostart": autostart_cmd, "team": team_cmd, "showcase": showcase_cmd}[args.cmd](args)
 
 
 if __name__ == "__main__":

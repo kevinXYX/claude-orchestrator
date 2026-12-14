@@ -1,0 +1,9 @@
+{
+  "title": "How my Claude orchestrator team works",
+  "recent": 5,
+  "projects": [
+    {"alias": "My app", "show_titles": true, "plans": ["my-app"]},
+    {"alias": "Client A", "show_titles": false, "plans": ["client-folder", "client-folder-2"]}
+  ],
+  "never_show": ["Client Company Name", "client-domain.example"]
+}
