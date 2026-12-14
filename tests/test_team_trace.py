@@ -113,9 +113,9 @@ class TraceBase(unittest.TestCase):
     def queue_and_decide(self, approver="smoke test"):
         with closing(loan_crm.connect(self.db)) as conn:
             loan_crm.seed(conn, date.today())
-            a = loan_crm.queue_message(conn, RUN, "D-101", "email", "alex.rivers@example.com", "Documents needed", "Hi Alex,\nplease send the payslips.",
+            a = loan_crm.queue_message(conn, RUN, "D-101", "email", "alex.rivers@example.com", "Documents needed", "Hi Alex,\nplease send the payslips.\nDemo Broker",
                                        "followup-writer", "compliance-checker", "ok")
-            b = loan_crm.queue_message(conn, RUN, "D-106", "email", "sam.whitfield@example.com", "Photo ID", "Hi Sam",
+            b = loan_crm.queue_message(conn, RUN, "D-106", "email", "sam.whitfield@example.com", "Photo ID", "Hi Sam\nDemo Broker",
                                        "followup-writer", "compliance-checker", "ok")
             loan_crm.decide(conn, a, "approve", approver)
             loan_crm.decide(conn, b, "reject", approver, "Client asked for a call instead")
@@ -275,7 +275,7 @@ class ExportFilesTest(TraceBase):
         self.export()
         section = self.text().split("## Final report")[1]
         self.assertIn("Deals checked: 8", section)
-        self.assertIn("ann@example.com", section)
+        self.assertIn("Contact <email removed>", section)  # ann@example.com is nobody's contact on file, so it is removed
 
     def test_counts(self):
         got = self.export()
@@ -348,7 +348,8 @@ class SanitizedEventsTest(TraceBase):
         self.assertNotIn("AppData", blob)
         self.assertNotIn("bob@mail.test", blob)
         self.assertIn("<email removed>", blob)
-        self.assertIn("alex.rivers@example.com", blob)
+        self.assertNotIn("alex.rivers@example.com", blob)  # a deal's contact is masked as the deal id
+        self.assertIn("<email D-101>", blob)
 
     def test_the_sanitized_events_replay_to_the_same_timeline(self):
         self.export()
@@ -357,8 +358,12 @@ class SanitizedEventsTest(TraceBase):
         with open(os.path.join(folder, "events.jsonl"), "w", encoding="utf-8") as f:
             for o in self.sanitized():
                 f.write(json.dumps(o) + "\n")
-        key = lambda items: [(i["kind"], i["who"], i["to"], i["text"], i["elapsed"]) for i in items]  # noqa: E731
+        with closing(loan_crm.connect(self.db)) as conn:
+            scrub = trace.Scrubber(home=HOME, repo=REPO_FAKE, deals=loan_crm.list_deals(conn))
+        # the replay has the masked events, so the original rows are compared as they read once masked
+        key = lambda items: [(i["kind"], i["who"], i["to"], scrub.text(i["text"]), i["elapsed"]) for i in items]  # noqa: E731
         original = key(ui_server.team_timeline(RUN))
+        self.assertIn("D-101 to <email D-101>: Documents needed", [row[3] for row in original])
         with patch.object(ui_server, "RUNS", replay_runs):
             self.assertEqual(key(ui_server.team_timeline(RUN)), original)
 
@@ -428,10 +433,18 @@ class RunFolderTest(TraceBase):
             self.export(os.path.join(self.root.name, "smoke-copy", "runs", "0123456789ab"))
         self.assertEqual(ui_server.RUNS, self.runs)
 
-    def test_a_run_without_any_database_still_exports(self):
+    def test_a_run_without_any_database_is_refused(self):
         os.remove(self.db)
-        self.export()
-        self.assertIn("No approval records", self.text())
+        with self.assertRaises(trace.TraceError) as cm:
+            self.export()
+        self.assertIn("no team database found", str(cm.exception))
+        self.assertFalse(os.path.exists(os.path.join(self.out, "trace.md")))
+
+    def test_a_run_with_a_database_but_no_approvals_still_exports(self):
+        other = "abcdef123459"
+        self.make_run(other, events_fixture())
+        self.export(other)
+        self.assertIn("No approval records were found for this run.", self.text())
         self.assertIn("Run id", self.text())
 
 
@@ -453,8 +466,306 @@ class ScrubberTest(unittest.TestCase):
         self.assertEqual(s.text("in /home/zed/work and /home/zedd/x"), "in ~/work and /home/zedd/x")
 
     def test_email_rules(self):
-        s = trace.Scrubber(home=HOME)
-        self.assertEqual(s.text("a@example.com, B@EXAMPLE.COM, c@mail.example.org"), "a@example.com, B@EXAMPLE.COM, <email removed>")
+        s = trace.Scrubber(home=HOME)  # no deals: every address is removed, example.com included
+        self.assertEqual(s.text("a@example.com, B@EXAMPLE.COM, c@mail.example.org"), "<email removed>, <email removed>, <email removed>")
+
+
+DEALS = [
+    {"id": "D-101", "client": "Alex Rivers", "contact_email": "alex.rivers@example.com", "contact_mobile": "0400 000 101"},
+    {"id": "D-103", "client": "Tom and Mia Okafor", "contact_email": "okafor.family@example.com", "contact_mobile": "0400 000 103"},
+    {"id": "D-106", "client": "Sam Whitfield", "contact_email": "sam.whitfield@example.com", "contact_mobile": "0400 000 106"},
+]
+
+
+class MaskingTest(unittest.TestCase):
+    def setUp(self):
+        self.s = trace.Scrubber(home=HOME, repo=REPO_FAKE, deals=DEALS)
+
+    def test_the_example_from_the_plan(self):
+        self.assertEqual(self.s.text("Hi Alex, mail alex.rivers@example.com or ring 0400 000 101"),
+                         "Hi <name D-101>, mail <email D-101> or ring <mobile D-101>")
+
+    def test_a_full_client_name_becomes_the_client_tag(self):
+        self.assertEqual(self.s.text("Tom and Mia Okafor"), "<client D-103>")
+        self.assertEqual(self.s.text("Client: ALEX RIVERS, Sam Whitfield."), "Client: <client D-101>, <client D-106>.")
+
+    def test_each_name_token_of_three_letters_or_more_becomes_the_name_tag(self):
+        self.assertEqual(self.s.text("Tom and Mia"), "<name D-103> and <name D-103>")
+        self.assertEqual(self.s.text("Okafor, Rivers' file, whitfield"), "<name D-103>, <name D-101>' file, <name D-106>")
+        self.assertEqual(self.s.text("alex"), "<name D-101>")  # any case
+
+    def test_names_inside_longer_words_are_left_alone(self):
+        self.assertEqual(self.s.text("Alexander, Samson, atomic, Tomorrow"), "Alexander, Samson, atomic, Tomorrow")
+
+    def test_short_name_parts_are_not_masked_but_the_whole_name_is(self):
+        s = trace.Scrubber(home=HOME, repo=REPO_FAKE, deals=[{"id": "D-109", "client": "Al Bo Smith", "contact_email": "",
+                                                              "contact_mobile": ""}])
+        self.assertEqual(s.text("Al and Bo met Smith"), "Al and Bo met <name D-109>")
+        self.assertEqual(s.text("Al Bo Smith"), "<client D-109>")
+
+    def test_an_email_is_masked_as_a_whole_before_its_name_parts(self):
+        self.assertEqual(self.s.text("OKAFOR.FAMILY@example.com and okafor.family@example.com."), "<email D-103> and <email D-103>.")
+
+    def test_a_mobile_with_or_without_spaces(self):
+        self.assertEqual(self.s.text("0400 000 101 / 0400000101 / 0400-000-101 / x04 00 00 01 01"),
+                         "<mobile D-101> / <mobile D-101> / <mobile D-101> / x<mobile D-101>")
+        self.assertEqual(self.s.text("04000001011"), "04000001011")  # a longer number is not that mobile
+
+    def test_a_mobile_written_with_brackets_or_dots(self):
+        self.assertEqual(self.s.text("(0400) 000 101 / 0400.000.101 / (0400)000-101 / 0400 . 000 . 101"),
+                         "<mobile D-101> / <mobile D-101> / <mobile D-101> / <mobile D-101>")
+        self.assertEqual(self.s.text("(0412) 345 678 / 0412.345.678 / (0412)345-678 / +61 (412) 345 678"),
+                         "<mobile removed> / <mobile removed> / <mobile removed> / <mobile removed>")
+        for text in ("(0400) 000 101", "0400.000.101", "(0412) 345 678", "0412.345.678"):
+            with self.subTest(text=text):
+                with self.assertRaises(trace.TraceError) as cm:
+                    self.s.check(text, "trace.md")
+                self.assertIn("mobile number", str(cm.exception))
+
+    def test_dotted_dates_and_versions_are_not_mobiles(self):
+        text = "on 04.12.2026, v1.0.4, 2026-04-12 and 0.4.0"
+        self.assertEqual(self.s.text(text), text)
+
+    def test_plural_and_possessive_surnames_are_masked(self):
+        s = trace.Scrubber(home=HOME, repo=REPO_FAKE, deals=DEALS + [
+            {"id": "D-105", "client": "Grace Liu", "contact_email": "grace.liu@example.com", "contact_mobile": "0400 000 105"}])
+        cases = {"the Okafors": "the <name D-103>", "Okafors' house": "<name D-103>' house",
+                 "the Rivers'": "the <name D-101>'", "Liu's": "<name D-105>'s", "the OKAFORS.": "the <name D-103>.",
+                 "the Okafores": "the <name D-103>", "Tom's and Mia's": "<name D-103>'s and <name D-103>'s",
+                 "two Toms": "two <name D-103>"}
+        for text, want in cases.items():
+            with self.subTest(text=text):
+                self.assertEqual(s.text(text), want)
+                s.check(want, "trace.md")
+                with self.assertRaises(trace.TraceError):
+                    s.check(text, "trace.md")
+
+    def test_longer_words_that_start_like_a_name_are_still_left_alone(self):
+        for text in ("Samsung", "Alexandra", "Okaforish", "Tomsk", "Rivershead", "Liuish"):
+            with self.subTest(text=text):
+                self.assertEqual(self.s.text(text), text)
+                self.s.check(text, "trace.md")
+
+    def test_a_name_after_a_unicode_escape_is_masked(self):
+        raw = json.dumps({"t": "He said “Alex rang”, “alex.rivers@example.com”, “x@y.org”, "
+                               "‘Okafors’, ’0400 000 101’ and ‘0412 345 678’"})
+        self.assertIn("\\u201cAlex", raw)
+        got = self.s.text(raw)
+        self.assertEqual(json.loads(got)["t"], "He said “<name D-101> rang”, “<email D-101>”, "
+                                               "“<email removed>”, ‘<name D-103>’, ’<mobile D-101>’ "
+                                               "and ‘<mobile removed>’")  # a mobile right after ’ follows a digit
+        self.s.check(got, "events line 1")
+        for who in ("Alex", "Okafors", "alex.rivers@example.com", "x@y.org", "0400 000 101", "0412 345 678"):
+            for quote in ("“", "’"):  # the second one ends in a digit
+                with self.subTest(who=who, quote=quote):
+                    with self.assertRaises(trace.TraceError):
+                        self.s.check(json.dumps({"t": f"He said {quote}{who}"}), "events line 1")
+
+    def test_leftover_emails_and_mobiles_are_removed(self):
+        self.assertEqual(self.s.text("x@y.com, zed@example.com, A.B@Mail.Example.org"),
+                         "<email removed>, <email removed>, <email removed>")
+        self.assertEqual(self.s.text("0412 345 678, 0412345678, 0412-345-678, +61 412 345 678"),
+                         "<mobile removed>, <mobile removed>, <mobile removed>, <mobile removed>")
+        self.assertEqual(self.s.text("run 20261214 on 2026-12-14, loan 620000"), "run 20261214 on 2026-12-14, loan 620000")
+
+    def test_a_name_right_after_a_json_escape_is_masked(self):
+        # a tool result is JSON inside a string: the newline is the two characters backslash, n
+        raw = json.dumps({"t": "Rang.\nAlex ok\tOkafor\rTom and Mia Okafor\nalex.rivers@example.com\n0400 000 101"})
+        self.assertIn("\\nAlex", raw)
+        got = self.s.text(raw)
+        self.assertEqual(json.loads(got), {"t": "Rang.\n<name D-101> ok\t<name D-103>\r<client D-103>\n<email D-101>\n<mobile D-101>"})
+        self.s.check(got, "events line 1")
+
+    def test_check_sees_a_name_after_a_json_escape(self):
+        for name in ("Alex", "Okafor", "Tom and Mia Okafor", "Alex Rivers", "alex.rivers@example.com"):
+            with self.subTest(name=name):
+                with self.assertRaises(trace.TraceError):
+                    self.s.check(json.dumps({"t": f"Rang.\n{name} ok"}), "events line 1")
+
+    def test_a_word_that_merely_follows_a_backslash_is_still_one_word(self):
+        self.assertEqual(self.s.text("folder\\Alexander and C:\\x\\Samson"), "folder\\Alexander and C:\\x\\Samson")
+        self.assertEqual(self.s.text("a\\nAlexander"), "a\\nAlexander")  # the newline escape, then a longer word
+
+    def test_other_emails_are_removed_before_names_are_masked(self):
+        self.assertEqual(self.s.text("a.alex@mailbox.test, okafor@corp.com, tom.sam@mail.example.org"),
+                         "<email removed>, <email removed>, <email removed>")
+        self.s.check(self.s.text("write to a.alex@mailbox.test"), "trace.md")
+
+    def test_check_names_an_email_that_holds_a_name(self):
+        with self.assertRaises(trace.TraceError) as cm:
+            self.s.check("write to a.alex@mailbox.test", "trace.md")
+        self.assertIn("e-mail address", str(cm.exception))
+        with self.assertRaises(trace.TraceError) as cm:
+            self.s.check("ring 0412 345 678", "trace.md")
+        self.assertIn("mobile number", str(cm.exception))
+
+    def test_an_email_after_a_json_escape_is_removed_without_eating_the_escape(self):
+        got = self.s.text(json.dumps({"t": "a\nx@y.com\tb@c.org"}))
+        self.assertEqual(json.loads(got), {"t": "a\n<email removed>\t<email removed>"})
+
+    def test_without_deals_only_the_generic_masks_apply(self):
+        s = trace.Scrubber(home=HOME, repo=REPO_FAKE)
+        self.assertEqual(s.text("Hi Alex, alex@example.com, 0400 000 101"), "Hi Alex, <email removed>, <mobile removed>")
+
+    def test_masking_twice_changes_nothing(self):
+        once = self.s.text("Hi Alex Rivers, Tom, alex.rivers@example.com, 0400 000 101, x@y.com, 0412 345 678")
+        self.assertEqual(self.s.text(once), once)
+
+    def test_walk_masks_keys_and_nested_strings(self):
+        got = self.s.walk({"to Alex": [{"recipient": "alex.rivers@example.com", "n": 3}], "k": ["Mia"]})
+        self.assertEqual(got, {"to <name D-101>": [{"recipient": "<email D-101>", "n": 3}], "k": ["<name D-103>"]})
+
+    def test_check_refuses_what_is_left(self):
+        for text in ("Dear Okafor", "from tom", "Alex Rivers", "write to alex.rivers@example.com", "write to a@b.org",
+                     "ring 0400 000 101", "ring 0412 345 678", "ring +61412345678"):
+            with self.subTest(text=text):
+                with self.assertRaises(trace.TraceError) as cm:
+                    self.s.check(text, "trace.md")
+                self.assertNotIn(text, str(cm.exception))  # the message never echoes the text
+                self.assertIn("trace.md", str(cm.exception))
+
+    def test_check_looks_in_keys_and_nested_values(self):
+        with self.assertRaises(trace.TraceError):
+            self.s.check({"a": [{"Okafor": 1}]}, "events line 3")
+        with self.assertRaises(trace.TraceError):
+            self.s.check({"a": [{"b": "x@example.com"}]}, "events line 3")
+
+    def test_check_passes_masked_text(self):
+        masked = self.s.text("Hi Alex, alex.rivers@example.com, 0400 000 101, Tom and Mia Okafor, q@r.com, 0412 345 678")
+        self.s.check(masked, "trace.md")
+        self.s.check({"k": [masked]}, "events line 1")
+        self.s.check("No personal data here, D-101 and 2026-12-14.", "trace.md")
+
+    def test_the_placeholders_do_not_trip_the_check(self):
+        for text in ("<client D-101>", "<name D-103>", "<email D-106>", "<mobile D-101>", "<email removed>", "<mobile removed>"):
+            self.s.check(text, "trace.md")
+
+    def test_the_older_checks_still_apply(self):
+        with self.assertRaises(trace.TraceError) as cm:
+            self.s.check("see D:\\data\\x", "trace.md")
+        self.assertIn("absolute path", str(cm.exception))
+        with self.assertRaises(trace.TraceError) as cm:
+            self.s.check("Ping Tester1", "trace.md")
+        self.assertIn("user name", str(cm.exception))
+
+
+class ExportMaskingTest(TraceBase):
+    def deals(self):
+        with closing(loan_crm.connect(self.db)) as conn:
+            return loan_crm.list_deals(conn)
+
+    def test_no_client_name_email_or_mobile_is_left_anywhere(self):
+        self.export()
+        blob = self.text() + "\n".join(json.dumps(o, ensure_ascii=False) for o in self.sanitized())
+        for d in self.deals():
+            self.assertNotIn(d["contact_email"], blob.lower(), d["id"])
+            self.assertNotIn(d["contact_mobile"], blob, d["id"])
+            self.assertNotIn(d["contact_mobile"].replace(" ", ""), blob, d["id"])
+            for token in re.split(r"\s+and\s+|\s+", d["client"]):
+                if len(token) >= 3:
+                    self.assertIsNone(re.search(r"(?<![A-Za-z0-9])" + re.escape(token) + r"(?![A-Za-z0-9])", blob, re.I), (d["id"], token))
+        self.assertNotRegex(blob, r"[A-Za-z0-9._%+-]@example\.com")  # (the header's "@example.com" has no address before it)
+
+    def test_the_masks_name_the_deal(self):
+        self.export()
+        text = self.text()
+        self.assertIn("D-101 to <email D-101>: Documents needed", text)  # the timeline row
+        self.assertIn("D-106 to <email D-106>: Photo ID", text)
+        drafts = text.split("### Drafts as queued")[1].split("## Final report")[0]
+        self.assertIn("<email D-101>", drafts)
+        self.assertIn("Hi <name D-106>", drafts)
+        events = json.dumps(self.sanitized())
+        self.assertIn("Hi <name D-101>", events)
+        self.assertIn('"recipient": "<email D-106>"', events)
+
+    def test_the_header_says_what_is_masked(self):
+        self.export()
+        head = self.text().split("## Tools the session had")[0]
+        self.assertIn("Personal data: client names, e-mails and mobiles are masked as the deal id.", head)
+
+    def test_the_trace_stays_readable_with_the_masks_in(self):
+        self.export()
+        text = self.text()
+        self.assertIn("Client asked for a call instead", text)
+        self.assertIn("1-D-101.txt", text)
+        table = text.split("## Timeline")[1].split("## Briefs and returns")[0]
+        for row in [r for r in table.splitlines() if r.startswith("| ") and not r.startswith("| Elapsed")]:
+            self.assertEqual(len(re.findall(r"(?<!\\)\|", row)), 5, row)
+
+    def test_the_export_refuses_to_write_when_something_is_left(self):
+        with patch.object(trace.Scrubber, "mask_people", lambda self, s: s):  # paths are scrubbed, people are not
+            with self.assertRaises(trace.TraceError) as cm:
+                self.export()
+        self.assertIn("nothing was written", str(cm.exception))
+        self.assertRegex(str(cm.exception), r"a client name|an e-mail address|a mobile number")
+        self.assertFalse(os.path.exists(os.path.join(self.out, "trace.md")))
+        self.assertFalse(os.path.exists(os.path.join(self.out, "events.sanitized.jsonl")))
+
+    def test_a_name_in_the_brief_is_masked_too(self):
+        events = events_fixture() + [at(assistant(tool_use("toolu_z", "Agent", subagent_type="pipeline-checker", description="Check Okafor",
+                                                          prompt="Check Tom and Mia Okafor, ring 0400 000 103")), 50.0)]
+        self.make_run(RUN, events)
+        self.export()
+        blob = self.text() + json.dumps(self.sanitized())
+        self.assertIn("Check <name D-103>", blob)
+        self.assertIn("<client D-103>, ring <mobile D-103>", blob)
+        self.assertNotIn("Okafor", blob)
+
+    def test_a_run_without_a_database_is_refused_because_names_cannot_be_masked(self):
+        os.remove(self.db)
+        with self.assertRaises(trace.TraceError) as cm:
+            self.export()
+        self.assertEqual(str(cm.exception), f"no team database found for run {RUN}; can't mask client names")
+        self.assertFalse(os.path.exists(os.path.join(self.out, "trace.md")))
+        self.assertFalse(os.path.exists(os.path.join(self.out, "events.sanitized.jsonl")))
+        self.assertEqual(ui_server.RUNS, self.runs)  # the dashboard's runs folder is put back
+
+    def test_a_json_tool_result_is_masked_after_its_newlines(self):
+        result = json.dumps({"deal": {"client": "Alex Rivers", "notes": "Rang.\nAlex asked\nTom and Mia Okafor\nsam.whitfield@example.com"}})
+        events = events_fixture() + [at(assistant(tool_use("toolu_j", "mcp__loan__get_deal", deal_id="D-101")), 50.0),
+                                     at(tool_result("toolu_j", result), 51.0)]
+        self.make_run(RUN, events)
+        self.export()
+        blob = self.text() + json.dumps(self.sanitized())
+        for word in ("Alex", "Rivers", "Okafor", "Tom and Mia", "sam.whitfield"):
+            self.assertNotIn(word, blob, word)
+        self.assertIn("<client D-101>", blob)
+        self.assertIn("<email D-106>", blob)
+
+    def test_an_email_that_holds_a_name_is_removed_not_half_masked(self):
+        events = events_fixture() + [at(assistant({"type": "text", "text": "Cc a.alex@mailbox.test and okafor@corp.com"}), 50.0)]
+        self.make_run(RUN, events)
+        self.export()
+        blob = self.text() + json.dumps(self.sanitized())
+        self.assertIn("Cc <email removed> and <email removed>", blob)
+        self.assertNotIn("mailbox", blob)
+
+    def test_a_change_proposal_is_in_the_trace_with_its_masks(self):
+        with closing(loan_crm.connect(self.db)) as conn:
+            cid = loan_crm.propose_change(conn, RUN, "D-105", "stage", "conditional-approval",
+                                          "Lender C emailed grace.liu@example.com about Grace Liu", "pipeline-checker")
+            loan_crm.decide(conn, cid, "approve", "smoke test")
+            loan_crm.apply_change(conn, cid)
+        self.export()
+        text = self.text()
+        approvals = text.split("## Approvals and outbox")[1].split("## Final report")[0]
+        self.assertIn("CRM change", approvals)
+        self.assertIn("stage: submitted -> conditional-approval", approvals)
+        self.assertIn("Lender C emailed <email D-105> about <client D-105>", approvals)
+        self.assertNotIn("Grace", text)
+        self.assertNotIn("grace.liu", text)
+        self.assertIn("3 (2 approved, 1 rejected)", text)  # the applied change counts as approved, like a sent message
+
+    def test_unknown_timeline_kinds_render_without_breaking(self):
+        timeline = [{"ts": 1.0, "clock": "10:00:00", "elapsed": "00:01", "kind": "change proposed", "who": "Head of Staff",
+                     "to": "approval queue", "text": "D-105 stage -> conditional-approval"},
+                    {"kind": "mystery"},  # a row with nothing but a kind
+                    {"kind": "escalated", "who": "Head of Staff", "text": "needs a person | now"}]
+        md = trace.render_trace({"id": RUN, "team": {}}, [], timeline, [], {}, "")
+        table = md.split("## Timeline")[1].split("## Briefs and returns")[0]
+        self.assertIn("| 00:01 | Head of Staff -> approval queue | change proposed | D-105 stage -> conditional-approval |", table)
+        self.assertIn("| --:-- |  -> - | mystery |  |", table)
+        self.assertIn("needs a person \\| now", table)
 
 
 class CommandLineTest(TraceBase):
@@ -504,31 +815,64 @@ class SampleRunTest(unittest.TestCase):
         with open(os.path.join(SAMPLE, name), encoding="utf-8") as f:
             return f.read()
 
-    def test_the_header_says_what_it_is(self):
-        head = self.read("trace.md").split("## Tools the session had")[0]
-        self.assertIn("fictional", head)
-        self.assertIn("smoke test", head)
-        self.assertIn("automated", head)
-
-    def test_the_run_has_the_expected_shape(self):
-        text = self.read("trace.md")
-        table = text.split("## Timeline")[1].split("## Briefs and returns")[0]
-        kinds = [line.split("|")[3].strip() for line in table.splitlines() if line.startswith("| ") and not line.startswith("| Elapsed")]
-        for kind, n in (("handoff", 3), ("queued", 4), ("decision", 4), ("sent", 3), ("result", 1)):
-            self.assertEqual(kinds.count(kind), n, kind)
-        self.assertIn("$0.17 of $2.00 budget, 19 turns, 30 s", text)
-
-    def test_nothing_personal(self):
-        blob = self.read("trace.md") + self.read("events.sanitized.jsonl")
-        for what in ("Users", "OM" + "EN", "@" + "gm" + "ail", "AppData", "session_id", "slash_commands"):
-            self.assertNotIn(what, blob, what)
-        strings = [self.read("trace.md")]  # what the lines say once the JSON escaping is undone
+    def strings(self):
+        """trace.md and every string of the event lines, as the lines say it once the JSON escaping is undone."""
+        strings = [self.read("trace.md")]
         for line in self.read("events.sanitized.jsonl").splitlines():
             stack = [json.loads(line)]
             while stack:
                 o = stack.pop()
                 strings.extend([o] if isinstance(o, str) else [])
                 stack.extend(o if isinstance(o, list) else list(o.values()) if isinstance(o, dict) else [])
+        return strings
+
+    def test_the_header_says_what_it_is(self):
+        head = self.read("trace.md").split("## Tools the session had")[0]
+        self.assertIn("fictional", head)
+        self.assertIn("smoke test", head)
+        self.assertIn("automated", head)
+
+    def test_the_header_has_the_personal_data_line(self):
+        head = self.read("trace.md").split("## Tools the session had")[0]
+        self.assertIn("Personal data: client names, e-mails and mobiles are masked as the deal id.", head)
+
+    def test_the_run_has_the_expected_shape(self):
+        text = self.read("trace.md")
+        table = text.split("## Timeline")[1].split("## Briefs and returns")[0]
+        kinds = [line.split("|")[3].strip() for line in table.splitlines() if line.startswith("| ") and not line.startswith("| Elapsed")]
+        for kind, n in (("handoff", 4), ("return", 4), ("queued", 4), ("decision", 5), ("sent", 3), ("change proposed", 1),
+                        ("change applied", 1), ("call task", 3), ("result", 1)):
+            self.assertEqual(kinds.count(kind), n, kind)
+        self.assertIn("$0.27 of $2.00 budget, 25 turns, 125 s", text)
+        for bot in ("pipeline-checker", "followup-writer", "compliance-checker", "call-list-writer"):
+            self.assertIn(f"Head of Staff -> {bot} |", table, bot)
+
+    def test_no_deal_personal_data_is_left(self):
+        """No client name, name part, e-mail or mobile of the demo deals is in any file of the sample."""
+        with tempfile.TemporaryDirectory() as tmp, closing(loan_crm.connect(os.path.join(tmp, "loan_demo.db"))) as conn:
+            loan_crm.seed(conn, date(2026, 12, 14))
+            deals = loan_crm.list_deals(conn)
+        self.assertEqual(len(deals), 8)
+        files = sorted(os.listdir(SAMPLE))
+        self.assertEqual(files, ["events.sanitized.jsonl", "trace.md"])
+        blob = "\n".join(self.read(name) for name in files)
+        for text in self.strings() + [blob]:
+            for d in deals:
+                client = " ".join(d["client"].split())
+                self.assertNotIn(client.casefold(), " ".join(text.split()).casefold(), f"{d['id']} client name")
+                self.assertNotIn(d["contact_email"].casefold(), text.casefold(), f"{d['id']} e-mail")
+                digits = re.sub(r"\D", "", d["contact_mobile"])
+                self.assertIsNone(re.search(r"(?<!\d)" + r"[ ().-]*".join(digits) + r"(?!\d)", text), f"{d['id']} mobile")
+                for part in re.split(r"\s+and\s+|\s+", client):
+                    if len(part) >= 3:  # a name part on its own: "Alex", "Okafor", "the Okafors"
+                        self.assertIsNone(re.search(r"(?<![A-Za-z])" + re.escape(part) + r"(?:e?s)?(?![A-Za-z])", text, re.I),
+                                          f"{d['id']} name part {part!r}")
+
+    def test_nothing_personal(self):
+        blob = self.read("trace.md") + self.read("events.sanitized.jsonl")
+        for what in ("Users", "OM" + "EN", "@" + "gm" + "ail", "AppData", "session_id", "slash_commands"):
+            self.assertNotIn(what, blob, what)
+        strings = self.strings()
         for text in strings:
             self.assertIsNone(re.search(r"(?<![A-Za-z0-9])[A-Za-z]:[\\/]", text), "a drive path")
             self.assertIsNone(re.search(r"source[\\/]+repos", text), "the checkout path")
