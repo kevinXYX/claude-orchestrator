@@ -8,7 +8,10 @@ Run as `python <abs path>/team/mcp_server.py` from any directory. Environment:
 The tools are thin wrappers over the plain t_* functions below, which hold the logic and are what the tests call.
 Every call writes a log event. KeyError/ValueError from the CRM come back as {"error": "<message>"} so the model
 can read them instead of seeing a crashed tool. Messages are only ever queued here; a person approves them in
-the dashboard, and send_message refuses anything that has not been approved.
+the dashboard, and send_message refuses anything that has not been approved. CRM changes work the same way
+(propose_change, a person approves, apply_change). queue_message reads <rules dir>/guardrails.json on every call and
+refuses to queue if a rule is broken or the file is invalid (fail closed). The tool names are team/tool_names.py TOOLS.
+list_actions shows this run's actions unless all_runs is true.
 """
 import os
 import re
@@ -92,10 +95,13 @@ def t_add_note(deal_id, text, author):
                  lambda conn: {"note_id": loan_crm.add_note(conn, deal_id, author, text)})
 
 
-def t_queue_message(deal_id, channel, recipient, subject, body, drafted_by, checked_by, check_note=""):
+def t_queue_message(deal_id, channel, recipient, subject, body, drafted_by, checked_by, check_note="",
+                    purpose="service"):
     def work(conn):
+        # read on every call so an edit takes effect at once; a broken file raises ValueError, so nothing is queued
+        guardrails = loan_crm.load_guardrails(rules_dir())
         aid = loan_crm.queue_message(conn, run_id(), deal_id, channel, recipient, subject, body,
-                                     drafted_by, checked_by, check_note)
+                                     drafted_by, checked_by, check_note, purpose=purpose, guardrails=guardrails)
         return {"action_id": aid, "status": "pending", "message": "Queued for a person to approve in the dashboard."}
     return _call("queue_message", f"{deal_id} {channel}: {subject}", work)
 
@@ -134,31 +140,86 @@ def t_send_message(action_id):
     return _call("send_message", f"#{action_id}", work)
 
 
-def t_list_actions(status=""):
-    return _call("list_actions", f"status={status or 'any'}",
-                 lambda conn: {"actions": loan_crm.list_actions(conn, run_id=run_id(), status=status or "")})
+def t_list_actions(status="", kind="", all_runs=False):
+    """This run's actions, newest first (the default). all_runs=True lists every run's, for the carry-over step."""
+    run = "" if all_runs else run_id()
+    return _call("list_actions", f"status={status or 'any'} kind={kind or 'any'}" + (" all runs" if all_runs else ""),
+                 lambda conn: {"actions": loan_crm.list_actions(conn, run_id=run, status=status or "", kind=kind or "")})
+
+
+# the guardrails are rule "guardrails" and live in guardrails.json; every other rule is <name>.md
+GUARDRAILS_RULE = "guardrails"
+
+
+def _rule_file(name):
+    return loan_crm.GUARDRAILS_FILE if name == GUARDRAILS_RULE else f"{name}.md"
 
 
 def _available_rules(d):
     if not d.is_dir():
         return []
-    return sorted(p.stem for p in d.glob("*.md") if _RULE_NAME.fullmatch(p.stem) and p.is_file())
+    names = {p.stem for p in d.glob("*.md") if _RULE_NAME.fullmatch(p.stem) and p.is_file()}
+    if (d / loan_crm.GUARDRAILS_FILE).is_file():
+        names.add(GUARDRAILS_RULE)
+    return sorted(names)
 
 
 def t_get_rules(name):
-    """Read <rules dir>/<name>.md fresh on every call. Only plain names in that folder are served."""
+    """Read a rule file fresh on every call: <rules dir>/<name>.md, or guardrails.json for "guardrails".
+
+    Only plain names in that folder are served."""
     def work(conn):
         d = rules_dir()
         if isinstance(name, str) and _RULE_NAME.fullmatch(name):
             try:
-                real = (d / f"{name}.md").resolve(strict=True)
+                real = (d / _rule_file(name)).resolve(strict=True)
                 if real.is_file() and real.parent == d.resolve():
-                    return {"name": name, "text": real.read_text(encoding="utf-8")}
+                    return {"name": name, "text": real.read_text(encoding="utf-8-sig" if name == GUARDRAILS_RULE else "utf-8")}
             except OSError:
                 pass
         shown = str(name)[:60]
         raise ValueError(f"unknown rules '{shown}'; available: {', '.join(_available_rules(d)) or 'none'}")
     return _call("get_rules", str(name)[:60], work)
+
+
+def t_escalate(deal_id, kind, reason, raised_by):
+    def work(conn):
+        eid = loan_crm.escalate(conn, run_id(), deal_id, raised_by, kind, reason)
+        return {"escalation_id": eid, "status": "open",
+                "message": "A person will see this in the dashboard. You cannot resolve it yourself."}
+    return _call("escalate", f"{deal_id or 'run'} {kind}", work)
+
+
+def t_propose_change(deal_id, field, new_value, reason, proposed_by):
+    def work(conn):
+        aid = loan_crm.propose_change(conn, run_id(), deal_id, field, new_value, reason, proposed_by)
+        return {"action_id": aid, "status": "pending",
+                "message": "Proposed. A person must approve it in the dashboard; then call apply_change."}
+    return _call("propose_change", f"{deal_id} {field}={new_value}", work)
+
+
+def t_apply_change(action_id):
+    def work(conn):
+        return {"applied": True, **loan_crm.apply_change(conn, action_id)}
+    return _call("apply_change", f"#{action_id}", work)
+
+
+def t_pipeline_summary():
+    return _call("pipeline_summary", "all", lambda conn: loan_crm.pipeline_summary(conn))
+
+
+def t_save_briefing(title, body):
+    def work(conn):
+        bid = loan_crm.save_briefing(conn, run_id(), title, body)
+        return {"briefing_id": bid, "message": "Saved. It shows in the dashboard."}
+    return _call("save_briefing", str(title)[:60], work)
+
+
+def t_save_call_task(deal_id, reason, talking_points, priority="normal"):
+    def work(conn):
+        tid = loan_crm.save_call_task(conn, run_id(), deal_id, reason, talking_points, priority)
+        return {"task_id": tid, "status": "open"}
+    return _call("save_call_task", f"{deal_id} {priority}", work)
 
 
 # --- MCP tools -----------------------------------------------------------------
@@ -186,10 +247,11 @@ def add_note(deal_id: str, text: str, author: str) -> dict:
 
 @mcp.tool()
 def queue_message(deal_id: str, channel: str, recipient: str, subject: str, body: str,
-                  drafted_by: str, checked_by: str, check_note: str = "") -> dict:
-    """Queue a drafted email or sms for a person to approve; nothing is sent. channel is "email" or "sms".
-    recipient must be the deal's contact on file and checked_by must name the compliance-checker that passed the draft."""
-    return t_queue_message(deal_id, channel, recipient, subject, body, drafted_by, checked_by, check_note)
+                  drafted_by: str, checked_by: str, check_note: str = "", purpose: str = "service") -> dict:
+    """Queue a drafted email or sms for a person to approve; nothing is sent. channel is "email" or "sms";
+    purpose is "service" (default) or "marketing". recipient must be the deal's contact on file and checked_by must
+    name the compliance-checker that passed the draft. Refused if it breaks a guardrail (the error names each rule)."""
+    return t_queue_message(deal_id, channel, recipient, subject, body, drafted_by, checked_by, check_note, purpose)
 
 
 @mcp.tool()
@@ -207,15 +269,54 @@ def send_message(action_id: int) -> dict:
 
 
 @mcp.tool()
-def list_actions(status: str = "") -> dict:
-    """List this run's queued actions, newest first, optionally only one status (pending, approved, rejected, sent)."""
-    return t_list_actions(status)
+def list_actions(status: str = "", kind: str = "", all_runs: bool = False) -> dict:
+    """List queued actions (messages and CRM changes), newest first. This run's only, unless all_runs is true.
+    Optionally filter by status (pending, approved, rejected, sent, applied) and kind ("message" or "change")."""
+    return t_list_actions(status, kind, all_runs)
 
 
 @mcp.tool()
 def get_rules(name: str) -> dict:
-    """Read a business rules file by name (for example "sweep-rules" or "message-rules"). Rules change, so read them every time."""
+    """Read a business rules file by name (for example "sweep-rules", "message-rules" or "guardrails"). Rules change, so read them every time."""
     return t_get_rules(name)
+
+
+@mcp.tool()
+def escalate(deal_id: str, kind: str, reason: str, raised_by: str) -> dict:
+    """Hand something to a person. deal_id is "" for the whole run. kind: failed-check, guardrail, tool-error,
+    needs-judgement or other. reason is plain text, 500 characters at most. Only a person can resolve it."""
+    return t_escalate(deal_id, kind, reason, raised_by)
+
+
+@mcp.tool()
+def propose_change(deal_id: str, field: str, new_value: str, reason: str, proposed_by: str) -> dict:
+    """Propose a CRM change for a person to approve; nothing changes yet. field: stage, settlement_date (YYYY-MM-DD)
+    or docs_outstanding. After approval, call apply_change with the action id."""
+    return t_propose_change(deal_id, field, new_value, reason, proposed_by)
+
+
+@mcp.tool()
+def apply_change(action_id: int) -> dict:
+    """Apply a CRM change a person has approved. Refused if it is not approved or the field changed since the proposal."""
+    return t_apply_change(action_id)
+
+
+@mcp.tool()
+def pipeline_summary() -> dict:
+    """Counts and loan totals by stage, settlements and approval expiries in the next 7 days, last-24-hour activity, open escalations and call tasks."""
+    return t_pipeline_summary()
+
+
+@mcp.tool()
+def save_briefing(title: str, body: str) -> dict:
+    """Save the founder's daily briefing (title up to 120 characters, body up to 6000). It shows in the dashboard."""
+    return t_save_briefing(title, body)
+
+
+@mcp.tool()
+def save_call_task(deal_id: str, reason: str, talking_points: str, priority: str = "normal") -> dict:
+    """Add a deal to the call list with a reason and talking points. priority is "high" or "normal". One open task per deal."""
+    return t_save_call_task(deal_id, reason, talking_points, priority)
 
 
 if __name__ == "__main__":

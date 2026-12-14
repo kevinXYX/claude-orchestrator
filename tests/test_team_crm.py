@@ -1,19 +1,79 @@
+import json
 import os
 import re
 import sqlite3
 import sys
 import tempfile
 import unittest
-from datetime import date
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, REPO)
 from team import loan_crm  # noqa: E402
+from team import tool_names  # noqa: E402
 
 TODAY = date(2026, 12, 14)
 RUN = "run-1"
+SIGN = "Demo Broker"
+RULES_DIR = Path(REPO) / "team" / "workspace" / "rules"
+
+# the 13 Dec schema (before guardrails, memory, escalations): migration tests build a DB with exactly this
+OLD_SCHEMA = """
+CREATE TABLE IF NOT EXISTS deals (
+    id TEXT PRIMARY KEY,
+    client TEXT,
+    contact_email TEXT,
+    contact_mobile TEXT,
+    broker TEXT,
+    stage TEXT,
+    lender TEXT,
+    loan_amount INTEGER,
+    docs_outstanding TEXT,
+    last_contact TEXT,
+    approval_expires TEXT,
+    settlement_date TEXT,
+    notes TEXT
+);
+CREATE TABLE IF NOT EXISTS actions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id TEXT,
+    deal_id TEXT,
+    channel TEXT,
+    recipient TEXT,
+    subject TEXT,
+    body TEXT,
+    drafted_by TEXT,
+    checked_by TEXT,
+    check_note TEXT,
+    status TEXT,
+    decided_by TEXT,
+    decided_at TEXT,
+    decision_note TEXT,
+    created_at TEXT,
+    sent_at TEXT
+);
+CREATE TABLE IF NOT EXISTS deal_notes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    deal_id TEXT,
+    author TEXT,
+    text TEXT,
+    created_at TEXT
+);
+CREATE TABLE IF NOT EXISTS log (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id TEXT,
+    ts TEXT,
+    actor TEXT,
+    event TEXT,
+    detail TEXT
+);
+"""
+
+
+def ago(**kw):
+    return (datetime.now() - timedelta(**kw)).isoformat(timespec="seconds")
 
 
 class CrmTestCase(unittest.TestCase):
@@ -26,12 +86,19 @@ class CrmTestCase(unittest.TestCase):
         loan_crm.seed(self.conn, TODAY)
 
     def queue(self, deal="D-101", recipient="alex.rivers@example.com", **kw):
-        args = dict(channel="email", subject="Documents needed", body="Hi Alex, please send your payslips.",
+        args = dict(channel="email", subject="Documents needed",
+                    body="Hi Alex, please send your payslips.\n" + SIGN,
                     drafted_by="followup-writer", checked_by="compliance-checker", check_note="ok")
         args.update(kw)
         return loan_crm.queue_message(self.conn, RUN, deal, args.pop("channel"), recipient,
                                       args.pop("subject"), args.pop("body"), args.pop("drafted_by"),
                                       args.pop("checked_by"), args.pop("check_note"))
+
+    def action(self, aid):
+        return dict(self.conn.execute("SELECT * FROM actions WHERE id = ?", (aid,)).fetchone())
+
+    def events(self, run=RUN):
+        return [e["event"] for e in loan_crm.get_log(self.conn, run)]
 
 
 class PathTests(unittest.TestCase):
@@ -55,7 +122,8 @@ class PathTests(unittest.TestCase):
             try:
                 self.assertTrue(db.exists())
                 names = {r["name"] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-                self.assertTrue({"deals", "actions", "deal_notes", "log"} <= names)
+                self.assertTrue({"deals", "actions", "deal_notes", "log", "escalations", "briefings",
+                                 "call_tasks"} <= names)
                 self.assertEqual(conn.execute("PRAGMA journal_mode").fetchone()[0].lower(), "wal")
             finally:
                 conn.close()
@@ -226,7 +294,7 @@ class QueueTests(CrmTestCase):
     def test_queue_body_length_limit(self):
         with self.assertRaises(ValueError):
             self.queue(body="x" * 2001)
-        self.assertEqual(self.queue(body="x" * 2000), 1)
+        self.assertEqual(self.queue(body="x" * (2000 - len(SIGN) - 1) + " " + SIGN), 1)
 
     def test_queue_without_checked_by_refused(self):
         with self.assertRaises(ValueError) as cm:
@@ -358,7 +426,7 @@ class LifecycleTests(CrmTestCase):
     def test_list_actions_newest_first_and_filters(self):
         self.queue()
         loan_crm.queue_message(self.conn, "run-2", "D-106", "email", "sam.whitfield@example.com",
-                               "ID needed", "Hi Sam", "followup-writer", "compliance-checker")
+                               "ID needed", "Hi Sam\n" + SIGN, "followup-writer", "compliance-checker")
         self.queue(deal="D-102", recipient="priya.nandakumar@example.com")
         loan_crm.decide(self.conn, 1, "approve", "Approver")
         self.assertEqual([a["id"] for a in loan_crm.list_actions(self.conn)], [3, 2, 1])
@@ -399,6 +467,1107 @@ class LogTests(CrmTestCase):
         with self.assertRaises(ValueError):
             loan_crm.send_message(self.conn, aid)
         self.assertEqual([e["event"] for e in loan_crm.get_log(self.conn, RUN)], ["queued"])
+
+
+# --- v2: guardrails ----------------------------------------------------------------
+
+G = loan_crm.DEFAULT_GUARDRAILS
+
+
+def good(extra=""):
+    return ("Hi Alex, please send your payslips. " + extra).strip() + "\n" + SIGN
+
+
+class ToolNamesTests(unittest.TestCase):
+    def test_tools_tuple_is_exactly_the_shared_names(self):
+        self.assertEqual(tool_names.TOOLS, (
+            "list_deals", "get_deal", "add_note", "queue_message", "wait_for_decision", "send_message",
+            "list_actions", "get_rules", "escalate", "propose_change", "apply_change", "pipeline_summary",
+            "save_briefing", "save_call_task"))
+
+    def test_stages_constant(self):
+        self.assertEqual(loan_crm.STAGES, (
+            "lead", "application", "docs-outstanding", "submitted", "conditional-approval",
+            "unconditional-approval", "settlement-booked", "settled"))
+
+
+class CheckGuardrailsTests(unittest.TestCase):
+    def check(self, body, channel="email", purpose="service", g=None):
+        return loan_crm.check_guardrails(g or G, channel, purpose, body)
+
+    def test_clean_service_email_has_no_violations(self):
+        self.assertEqual(self.check(good()), [])
+
+    def test_banned_phrase_names_the_phrase(self):
+        self.assertEqual(self.check("Your approval is guaranteed\n" + SIGN), ["banned phrase 'guaranteed'"])
+
+    def test_banned_phrase_is_case_insensitive_and_whole_word(self):
+        self.assertEqual(self.check("Your approval is GUARANTEED.\n" + SIGN), ["banned phrase 'guaranteed'"])
+        self.assertEqual(self.check("Please reply asap\n" + SIGN), ["banned phrase 'ASAP'"])
+        g = dict(G, banned_phrases=["rate"])
+        self.assertEqual(self.check("Our corporate plan, a separate rated product\n" + SIGN, g=g), [])
+        self.assertEqual(self.check("The rate is fixed\n" + SIGN, g=g), ["banned phrase 'rate'"])
+
+    def test_banned_phrase_matches_across_spaces_and_hyphens(self):
+        self.assertEqual(self.check("You will be\napproved soon\n" + SIGN), ["banned phrase 'will be approved'"])
+        self.assertEqual(self.check("You are pre-approved\n" + SIGN), ["banned phrase 'pre-approved'"])
+
+    def test_a_hyphen_or_space_in_a_phrase_is_optional_in_the_text(self):
+        for text in ("pre-approved", "pre approved", "preapproved", "Pre-Approved", "PRE  APPROVED", "pre-\napproved"):
+            with self.subTest(text=text):
+                self.assertEqual(self.check(f"You are {text} today\n" + SIGN), ["banned phrase 'pre-approved'"])
+        for text in ("risk-free", "risk free", "riskfree"):
+            with self.subTest(text=text):
+                self.assertEqual(self.check(f"A {text} loan\n" + SIGN), ["banned phrase 'risk-free'"])
+        self.assertEqual(self.check("the lowest-rate and the lowest rate\n" + SIGN), ["banned phrase 'lowest rate'"])
+        self.assertEqual(self.check("no-credit-check loans\n" + SIGN), ["banned phrase 'no credit check'"])
+        self.assertEqual(self.check("willbeapproved\n" + SIGN), ["banned phrase 'will be approved'"])
+
+    def test_a_banned_phrase_may_end_in_s(self):
+        self.assertEqual(self.check("Rates are guarantees\n" + SIGN), ["banned phrase 'guarantee'"])
+        self.assertEqual(self.check("We guarantee it\n" + SIGN), ["banned phrase 'guarantee'"])
+        self.assertEqual(self.check("It is guaranteed\n" + SIGN), ["banned phrase 'guaranteed'"])  # not also 'guarantee'
+        self.assertEqual(self.check("Our lowest rates\n" + SIGN), ["banned phrase 'lowest rate'"])
+        self.assertEqual(self.check("Our guaranteeing team\n" + SIGN), [])  # a longer word is not the phrase
+
+    def test_asap_with_dots_and_any_case(self):
+        for text in ("ASAP", "asap", "A.S.A.P.", "A.S.A.P", "a.s.a.p", "As.A.P", "ASAP,", "(asap)"):
+            with self.subTest(text=text):
+                self.assertEqual(self.check(f"Reply {text} please\n" + SIGN), ["banned phrase 'ASAP'"])
+        for text in ("asaph", "casap", "asapx", "sasap", "asap_x"):  # a longer word is not the phrase
+            with self.subTest(text=text):
+                self.assertEqual(self.check(f"Reply {text} please\n" + SIGN), [])
+
+    def test_phrases_with_symbols_and_the_spelling_in_the_message(self):
+        g = dict(G, banned_phrases=["100% sure", "best-ever deal"])
+        self.assertEqual(self.check("we are 100%  sure\n" + SIGN, g=g), ["banned phrase '100% sure'"])
+        self.assertEqual(self.check("the best ever deal\n" + SIGN, g=g), ["banned phrase 'best-ever deal'"])
+        self.assertEqual(self.check("the best deal ever\n" + SIGN, g=g), [])
+
+    def test_each_banned_phrase_is_reported(self):
+        out = self.check("A guaranteed, risk-free loan\n" + SIGN)
+        self.assertEqual(out, ["banned phrase 'guaranteed'", "banned phrase 'risk-free'"])
+
+    def test_sms_length(self):
+        body = "a" * (301 - len(SIGN) - 1) + " " + SIGN
+        self.assertEqual(len(body), 301)
+        self.assertEqual(self.check(body, channel="sms"), ["SMS is 301 characters; the limit is 300"])
+        self.assertEqual(self.check(body[1:], channel="sms"), [])
+        self.assertEqual(self.check(body), [])  # the same text as an email is only a few words
+
+    def test_email_word_limit(self):
+        ok = " ".join(["word"] * 118) + " " + SIGN  # 120 words with the two-word sign-off
+        self.assertEqual(self.check(ok), [])
+        too_long = " ".join(["word"] * 119) + " " + SIGN
+        self.assertEqual(self.check(too_long), ["email is 121 words; the limit is 120"])
+        short_words = " ".join(["w"] * 119) + " " + SIGN  # 121 words but only 249 characters
+        self.assertEqual(self.check(short_words, channel="sms"), [])  # words only limit emails
+
+    def test_sign_off_required(self):
+        self.assertEqual(self.check("Hi Alex, please send your payslips."), ["missing sign-off 'Demo Broker'"])
+        g = dict(G, sign_off="Another Broker")
+        self.assertEqual(self.check(good(), g=g), ["missing sign-off 'Another Broker'"])
+
+    def test_long_numbers_blocked(self):
+        msg = "looks like an account, tax or ID number"
+        self.assertEqual(self.check(good("Your account 12345678")), [msg])
+        self.assertEqual(self.check(good("Ref 1234567890123")), [msg])
+        self.assertEqual(self.check(good("TFN 123 456 789")), [msg])
+        self.assertEqual(self.check(good("Ref 1234567")), [])
+        self.assertEqual(self.check(good("Loan of $620000 at 6 percent")), [])
+
+    def test_numbers_with_hyphens_or_two_blocks_are_blocked_too(self):
+        msg = "looks like an account, tax or ID number"
+        for text in ("123-456-789", "123 456 789", "1234 5678", "1234-5678", "Card 4111 1111 1111 1111",
+                     "BSB 062-000 acct 1234 5678"):
+            with self.subTest(text=text):
+                self.assertEqual(self.check(good(f"Your number is {text}.")), [msg])
+
+    def test_a_mobile_number_in_a_body_is_blocked(self):
+        msg = "looks like an account, tax or ID number"
+        for text in ("0400 000 101", "0400-000-101", "0400000101", "+61 400 000 101", "1300 123 456"):
+            with self.subTest(text=text):
+                self.assertEqual(self.check(good(f"Call me on {text} today")), [msg])
+                self.assertEqual(self.check(good(f"Call me on {text} today"), channel="sms"), [msg])
+
+    def test_dates_do_not_trip_the_number_rule(self):
+        self.assertEqual(self.check(good("Settlement is due 2026-12-17")), [])
+        self.assertEqual(self.check(good("Please reply by 17/12/2026")), [])
+        self.assertEqual(self.check(good("On 17.12.2026 or 2026/12/17")), [])
+
+    def test_date_times_and_small_numbers_do_not_trip_the_number_rule(self):
+        for text in ("2026-12-17T09:30:00", "2026-12-17 09:30:00", "2026-12-17T09:30:00+10:00", "17/12/2026 09:30",
+                     "17 Dec 2026", "financial year 2026-2027", "FY 2026 2027", "1,250,000 dollars", "$845,000",
+                     "3 months of statements", "Call 13 14 50", "room 12 and 345"):
+            with self.subTest(text=text):
+                self.assertEqual(self.check(good(f"Due {text} please")), [])
+
+    def test_number_rule_can_be_switched_off(self):
+        self.assertEqual(self.check(good("account 12345678"), g=dict(G, block_id_numbers=False)), [])
+
+    def test_marketing_needs_the_channel_opt_out(self):
+        self.assertEqual(self.check(good(), channel="sms", purpose="marketing"),
+                         ["marketing message without the opt-out text 'STOP'"])
+        self.assertEqual(self.check(good("Reply STOP to opt out"), channel="sms", purpose="marketing"), [])
+        self.assertEqual(self.check(good("reply stop to opt out"), channel="sms", purpose="marketing"), [])
+        self.assertEqual(self.check(good(), purpose="marketing"),
+                         ["marketing message without the opt-out text 'unsubscribe'"])
+        self.assertEqual(self.check(good("Click to Unsubscribe"), purpose="marketing"), [])
+        self.assertEqual(self.check(good(), channel="sms", purpose="service"), [])
+
+    def test_violations_are_collected_in_a_fixed_order(self):
+        out = self.check("Guaranteed! account 12345678", channel="sms", purpose="marketing")
+        self.assertEqual(out, ["banned phrase 'guaranteed'", "missing sign-off 'Demo Broker'",
+                               "looks like an account, tax or ID number",
+                               "marketing message without the opt-out text 'STOP'"])
+
+    def test_check_does_not_change_its_inputs(self):
+        before = json.dumps(G, sort_keys=True)
+        self.check("Guaranteed")
+        self.assertEqual(json.dumps(G, sort_keys=True), before)
+
+
+class LoadGuardrailsTests(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.dir = Path(self._tmp.name)
+        self.file = self.dir / "guardrails.json"
+
+    def write(self, data, raw=False):
+        self.file.write_text(data if raw else json.dumps(data), encoding="utf-8")
+
+    def test_missing_file_gives_the_defaults(self):
+        g = loan_crm.load_guardrails(self.dir)
+        self.assertEqual(g, loan_crm.DEFAULT_GUARDRAILS)
+        g["banned_phrases"].append("x")
+        g["marketing_opt_out"]["sms"] = "changed"
+        self.assertNotIn("x", loan_crm.DEFAULT_GUARDRAILS["banned_phrases"])
+        self.assertEqual(loan_crm.DEFAULT_GUARDRAILS["marketing_opt_out"]["sms"], "STOP")
+
+    def test_planner_file_matches_the_defaults(self):
+        shipped = loan_crm.load_guardrails(RULES_DIR)
+        self.assertEqual(shipped, loan_crm.DEFAULT_GUARDRAILS)
+        raw = json.loads((RULES_DIR / "guardrails.json").read_text(encoding="utf-8"))
+        self.assertIn("_about", raw)
+        self.assertNotIn("_about", shipped)
+        self.assertEqual({k: v for k, v in raw.items() if not k.startswith("_")}, shipped)
+
+    def test_default_values(self):
+        d = loan_crm.DEFAULT_GUARDRAILS
+        self.assertEqual((d["cooldown_days"], d["sign_off"], d["sms_max_chars"], d["email_max_words"],
+                          d["block_id_numbers"], d["marketing_opt_out"]),
+                         (3, "Demo Broker", 300, 120, True, {"email": "unsubscribe", "sms": "STOP"}))
+        self.assertIn("guaranteed", d["banned_phrases"])
+
+    def test_keys_starting_with_underscore_are_ignored(self):
+        self.write({"_about": "x", "_anything": [1, 2], "sms_max_chars": 160})
+        g = loan_crm.load_guardrails(self.dir)
+        self.assertEqual(g["sms_max_chars"], 160)
+        self.assertFalse([k for k in g if k.startswith("_")])
+
+    def test_missing_keys_keep_their_default(self):
+        self.write({"cooldown_days": 7})
+        g = loan_crm.load_guardrails(self.dir)
+        self.assertEqual(g["cooldown_days"], 7)
+        self.assertEqual(g["sign_off"], "Demo Broker")
+        self.assertEqual(g["banned_phrases"], loan_crm.DEFAULT_GUARDRAILS["banned_phrases"])
+
+    def test_editing_the_file_changes_the_next_load(self):
+        self.write({"sms_max_chars": 100})
+        self.assertEqual(loan_crm.load_guardrails(self.dir)["sms_max_chars"], 100)
+        self.write({"sms_max_chars": 200})
+        self.assertEqual(loan_crm.load_guardrails(self.dir)["sms_max_chars"], 200)
+
+    def test_file_saved_with_a_byte_order_mark_loads(self):
+        self.file.write_bytes(b"\xef\xbb\xbf" + json.dumps({"cooldown_days": 5}).encode("utf-8"))
+        self.assertEqual(loan_crm.load_guardrails(self.dir)["cooldown_days"], 5)
+
+    def assert_invalid(self, data=None, raw=None):
+        if raw is not None:
+            self.write(raw, raw=True)
+        else:
+            self.write(data)
+        with self.assertRaises(ValueError) as cm:
+            loan_crm.load_guardrails(self.dir)
+        msg = str(cm.exception)
+        self.assertTrue(msg.startswith("guardrails.json is not valid: "), msg)
+        self.assertTrue(msg.endswith("; nothing can be queued until it is fixed"), msg)
+        return msg
+
+    def test_broken_json_fails_closed(self):
+        self.assert_invalid(raw="{ not json")
+        self.assert_invalid(raw="")
+
+    def test_top_level_must_be_an_object(self):
+        self.assert_invalid(["cooldown_days"])
+
+    def test_wrong_types_are_refused_and_named(self):
+        for key, bad in (("cooldown_days", "3"), ("cooldown_days", True), ("cooldown_days", -1),
+                         ("cooldown_days", 1.5), ("sign_off", 5), ("sms_max_chars", "300"),
+                         ("sms_max_chars", 0), ("email_max_words", None), ("email_max_words", False),
+                         ("banned_phrases", "guaranteed"), ("banned_phrases", ["ok", 3]),
+                         ("banned_phrases", [""]), ("block_id_numbers", "yes"), ("block_id_numbers", 1),
+                         ("marketing_opt_out", ["STOP"]), ("marketing_opt_out", {"sms": 5}),
+                         ("marketing_opt_out", {"sms": ""})):
+            with self.subTest(key=key, bad=bad):
+                self.assertIn(key, self.assert_invalid({key: bad}))
+
+    def test_an_empty_sign_off_or_no_banned_phrases_fails_closed(self):
+        # emptying either would silently switch a rule off, so the file is refused instead
+        for key, bad in (("sign_off", ""), ("sign_off", "   "), ("banned_phrases", []), ("banned_phrases", ["  "])):
+            with self.subTest(key=key, bad=bad):
+                self.assertIn(key, self.assert_invalid({key: bad}))
+
+    def test_a_banned_phrase_with_no_letter_or_digit_fails_closed(self):
+        # "-" would match nothing, so a list holding it looks like a rule but blocks nothing
+        for bad in (["-"], ["guaranteed", "--"], ["!!!"], [" - "], ["_"], ["(), "]):
+            with self.subTest(bad=bad):
+                self.assertIn("banned_phrases", self.assert_invalid({"banned_phrases": bad}))
+        self.write({"banned_phrases": ["100%", "pre-approved", "No. 1"]})
+        self.assertEqual(loan_crm.load_guardrails(self.dir)["banned_phrases"], ["100%", "pre-approved", "No. 1"])
+
+    def test_the_planner_file_passes_the_fail_closed_rules(self):
+        g = loan_crm.load_guardrails(RULES_DIR)
+        self.assertTrue(g["sign_off"].strip())
+        self.assertEqual(len(g["banned_phrases"]), 8)
+
+    def test_underscore_keys_are_not_type_checked_but_known_keys_still_are(self):
+        self.assert_invalid({"_about": 5, "sms_max_chars": "x"})
+
+    def test_a_directory_in_place_of_the_file_fails_closed(self):
+        self.file.mkdir()
+        with self.assertRaises(ValueError) as cm:
+            loan_crm.load_guardrails(self.dir)
+        self.assertTrue(str(cm.exception).startswith("guardrails.json is not valid: "))
+
+
+class QueueGuardrailTests(CrmTestCase):
+    def test_banned_phrase_refused_and_nothing_queued(self):
+        with self.assertRaises(ValueError) as cm:
+            self.queue(body="Your approval is guaranteed\n" + SIGN)
+        self.assertEqual(str(cm.exception), "guardrail: banned phrase 'guaranteed'")
+        self.assertEqual(loan_crm.list_actions(self.conn), [])
+        self.assertEqual(self.events(), [])
+
+    def test_every_violation_is_named_in_one_error(self):
+        with self.assertRaises(ValueError) as cm:
+            self.queue(body="Guaranteed, account 12345678")
+        self.assertEqual(str(cm.exception), "guardrail: banned phrase 'guaranteed'; missing sign-off 'Demo Broker'; "
+                                            "looks like an account, tax or ID number")
+
+    def test_sms_over_limit_and_email_over_limit_refused(self):
+        with self.assertRaises(ValueError) as cm:
+            self.queue(channel="sms", recipient="0400 000 101", body="a" * 289 + " " + SIGN)
+        self.assertIn("SMS is 301 characters; the limit is 300", str(cm.exception))
+        with self.assertRaises(ValueError) as cm:
+            self.queue(body=" ".join(["w"] * 119) + " " + SIGN)
+        self.assertIn("email is 121 words; the limit is 120", str(cm.exception))
+
+    def test_existing_checks_run_before_guardrails(self):
+        with self.assertRaises(ValueError) as cm:
+            self.queue(recipient="someone@else.com", body="guaranteed")
+        self.assertEqual(str(cm.exception), "recipient is not the contact on file for D-101")
+        with self.assertRaises(ValueError) as cm:
+            self.queue(checked_by="", body="guaranteed")
+        self.assertIn("compliance check", str(cm.exception))
+
+    def test_purpose_must_be_service_or_marketing(self):
+        with self.assertRaises(ValueError):
+            loan_crm.queue_message(self.conn, RUN, "D-101", "email", "alex.rivers@example.com", "s", good(),
+                                   "a", "b", purpose="promo")
+        self.assertEqual(loan_crm.list_actions(self.conn), [])
+
+    def test_purpose_defaults_to_service_and_is_stored(self):
+        aid = self.queue()
+        a = self.action(aid)
+        self.assertEqual((a["kind"], a["purpose"]), ("message", "service"))
+        self.assertEqual((a["field"], a["old_value"], a["new_value"], a["applied_at"]), (None, None, None, None))
+
+    def test_marketing_needs_opt_out_text(self):
+        with self.assertRaises(ValueError) as cm:
+            loan_crm.queue_message(self.conn, RUN, "D-101", "email", "alex.rivers@example.com", "News",
+                                   good("A new product."), "followup-writer", "compliance-checker",
+                                   purpose="marketing")
+        self.assertEqual(str(cm.exception),
+                         "guardrail: marketing message without the opt-out text 'unsubscribe'")
+        aid = loan_crm.queue_message(self.conn, RUN, "D-101", "email", "alex.rivers@example.com", "News",
+                                     good("A new product. Unsubscribe any time."), "followup-writer",
+                                     "compliance-checker", purpose="marketing")
+        self.assertEqual(self.action(aid)["purpose"], "marketing")
+
+    def test_guardrails_argument_is_used_instead_of_the_defaults(self):
+        body = "a" * 290 + " " + SIGN
+        mobile = "0400 000 101"
+        with self.assertRaises(ValueError):
+            self.queue(channel="sms", recipient=mobile, body=body)
+        loose = dict(G, sms_max_chars=400)
+        aid = loan_crm.queue_message(self.conn, RUN, "D-101", "sms", mobile, "", body, "w", "c", guardrails=loose)
+        self.assertEqual(self.action(aid)["status"], "pending")
+
+    def test_second_message_to_the_same_deal_is_refused_by_the_cooldown(self):
+        first = self.queue()
+        day = self.action(first)["created_at"][:10]
+        with self.assertRaises(ValueError) as cm:
+            self.queue()
+        self.assertEqual(str(cm.exception), f"guardrail: D-101 already has a message pending since {day}; "
+                                            "one message per deal every 3 days")
+        self.assertEqual(len(loan_crm.list_actions(self.conn)), 1)
+
+    def test_the_cooldown_wording_follows_the_status(self):
+        first = self.queue()
+        loan_crm.decide(self.conn, first, "approve", "Approver")
+        approved_day = self.action(first)["decided_at"][:10]
+        with self.assertRaises(ValueError) as cm:
+            self.queue()
+        self.assertEqual(str(cm.exception), f"guardrail: D-101 already has a message approved on {approved_day}; "
+                                            "one message per deal every 3 days")
+        loan_crm.send_message(self.conn, first)
+        sent_day = self.action(first)["sent_at"][:10]
+        with self.assertRaises(ValueError) as cm:
+            self.queue()
+        self.assertEqual(str(cm.exception), f"guardrail: D-101 already has a message sent on {sent_day}; "
+                                            "one message per deal every 3 days")
+
+    def test_the_cooldown_counts_from_the_time_it_was_sent(self):
+        first = self.queue()
+        loan_crm.decide(self.conn, first, "approve", "Approver")
+        loan_crm.send_message(self.conn, first)
+        # drafted 5 days ago but only sent just now: the client got it today, so the cooldown runs from today
+        self.conn.execute("UPDATE actions SET created_at = ? WHERE id = ?", (ago(days=5), first))
+        self.conn.commit()
+        with self.assertRaises(ValueError) as cm:
+            self.queue()
+        self.assertIn("already has a message sent on", str(cm.exception))
+        # sent 4 days ago: outside the 3 day window
+        self.conn.execute("UPDATE actions SET sent_at = ? WHERE id = ?", (ago(days=4), first))
+        self.conn.commit()
+        self.assertEqual(self.queue(), first + 1)
+
+    def test_cooldown_is_per_deal_and_counts_pending_approved_and_sent(self):
+        first = self.queue()
+        self.queue(deal="D-106", recipient="sam.whitfield@example.com")  # another deal is fine
+        loan_crm.decide(self.conn, first, "approve", "Approver")
+        with self.assertRaises(ValueError):
+            self.queue()
+        loan_crm.send_message(self.conn, first)
+        with self.assertRaises(ValueError):
+            self.queue(channel="sms", recipient="0400 000 101")  # the other channel counts too
+
+    def test_rejected_message_does_not_count_for_the_cooldown(self):
+        first = self.queue()
+        loan_crm.decide(self.conn, first, "reject", "Approver", "no")
+        self.assertEqual(self.queue(), first + 1)
+
+    def test_old_message_does_not_count_and_the_window_is_in_days(self):
+        first = self.queue()
+        self.conn.execute("UPDATE actions SET created_at = ? WHERE id = ?", (ago(days=4), first))
+        self.conn.commit()
+        second = self.queue()  # 4 days ago is outside 3 days
+        self.conn.execute("UPDATE actions SET created_at = ? WHERE id = ?", (ago(days=2), second))
+        self.conn.commit()
+        with self.assertRaises(ValueError):
+            self.queue()
+        wide = dict(G, cooldown_days=1)  # 2 days ago is outside a 1 day window
+        aid = loan_crm.queue_message(self.conn, RUN, "D-101", "email", "alex.rivers@example.com", "s", good(),
+                                     "w", "c", guardrails=wide)
+        self.assertEqual(self.action(aid)["status"], "pending")
+
+    def test_cooldown_of_zero_days_switches_it_off(self):
+        self.queue()
+        off = dict(G, cooldown_days=0)
+        aid = loan_crm.queue_message(self.conn, RUN, "D-101", "email", "alex.rivers@example.com", "s", good(),
+                                     "w", "c", guardrails=off)
+        self.assertEqual(aid, 2)
+
+    def test_a_change_does_not_count_as_a_message_for_the_cooldown(self):
+        pid = loan_crm.propose_change(self.conn, RUN, "D-101", "docs_outstanding", "", "all docs in", "pipeline-checker")
+        self.assertEqual(pid, 1)
+        self.assertEqual(self.queue(), 2)
+
+    def test_guardrail_violation_is_reported_before_the_cooldown(self):
+        self.queue()
+        with self.assertRaises(ValueError) as cm:
+            self.queue(body="guaranteed\n" + SIGN)
+        self.assertEqual(str(cm.exception), "guardrail: banned phrase 'guaranteed'")
+
+
+# --- v2: schema migration ----------------------------------------------------------
+
+class MigrationTests(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.db = Path(self._tmp.name) / "team" / "old.db"
+        self.db.parent.mkdir(parents=True)
+        raw = sqlite3.connect(str(self.db))
+        raw.executescript(OLD_SCHEMA)
+        raw.execute("INSERT INTO deals (id, client, contact_email, contact_mobile, broker, stage, lender, "
+                    "loan_amount, docs_outstanding, last_contact, approval_expires, settlement_date, notes) "
+                    "VALUES ('D-101', 'Alex Rivers', 'alex.rivers@example.com', '0400 000 101', 'Demo Broker', "
+                    "'docs-outstanding', 'Lender A', 620000, 'payslips', '2026-12-08', NULL, NULL, 'n')")
+        raw.execute("INSERT INTO deals (id, client, contact_email, contact_mobile, broker, stage, lender, "
+                    "loan_amount, docs_outstanding, last_contact, approval_expires, settlement_date, notes) "
+                    "VALUES ('D-105', 'Grace Liu', 'grace.liu@example.com', '0400 000 105', 'Demo Broker', "
+                    "'submitted', 'Lender C', 530000, '', '2026-12-12', NULL, NULL, 'n')")
+        raw.execute("INSERT INTO actions (run_id, deal_id, channel, recipient, subject, body, drafted_by, "
+                    "checked_by, check_note, status, created_at) VALUES ('old-run', 'D-106', 'email', "
+                    "'sam.whitfield@example.com', 'Old', 'Old body', 'w', 'c', '', 'sent', '2026-12-13T09:00:00')")
+        raw.commit()
+        raw.close()
+
+    def columns(self, conn, table):
+        return [r["name"] for r in conn.execute(f"PRAGMA table_info({table})")]
+
+    def test_connect_adds_the_new_columns_and_tables(self):
+        conn = loan_crm.connect(self.db)
+        self.addCleanup(conn.close)
+        cols = self.columns(conn, "actions")
+        for c in ("kind", "purpose", "field", "old_value", "new_value", "applied_at"):
+            self.assertIn(c, cols)
+        names = {r["name"] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        self.assertTrue({"escalations", "briefings", "call_tasks"} <= names)
+        for table, expect in (("escalations", ["id", "run_id", "deal_id", "raised_by", "kind", "reason", "status",
+                                                "created_at", "resolved_by", "resolved_at", "resolution_note"]),
+                              ("briefings", ["id", "run_id", "title", "body", "created_at"]),
+                              ("call_tasks", ["id", "run_id", "deal_id", "reason", "talking_points", "priority",
+                                              "status", "created_at", "done_by", "done_at"])):
+            self.assertEqual(self.columns(conn, table), expect)
+
+    def test_old_rows_read_as_service_messages(self):
+        conn = loan_crm.connect(self.db)
+        self.addCleanup(conn.close)
+        old = loan_crm.list_actions(conn)[0]
+        self.assertEqual((old["kind"], old["purpose"], old["status"]), ("message", "service", "sent"))
+        self.assertIsNone(old["field"])
+
+    def test_migration_is_idempotent(self):
+        for _ in range(3):
+            conn = loan_crm.connect(self.db)
+            conn.close()
+        conn = loan_crm.connect(self.db)
+        self.addCleanup(conn.close)
+        loan_crm.init_db(conn)
+        cols = self.columns(conn, "actions")
+        self.assertEqual(len(cols), len(set(cols)))
+        self.assertEqual(len(loan_crm.list_actions(conn)), 1)
+
+    def test_a_fresh_database_has_the_same_action_columns_as_a_migrated_one(self):
+        migrated = loan_crm.connect(self.db)
+        self.addCleanup(migrated.close)
+        fresh = loan_crm.connect(Path(self._tmp.name) / "fresh.db")
+        self.addCleanup(fresh.close)
+        self.assertEqual(sorted(self.columns(migrated, "actions")), sorted(self.columns(fresh, "actions")))
+
+    def test_queue_and_propose_work_after_migrating(self):
+        conn = loan_crm.connect(self.db)
+        self.addCleanup(conn.close)
+        aid = loan_crm.queue_message(conn, "r", "D-101", "email", "alex.rivers@example.com", "Docs", good(), "w", "c")
+        pid = loan_crm.propose_change(conn, "r", "D-105", "stage", "conditional-approval", "Lender emailed", "p")
+        self.assertEqual((aid, pid), (2, 3))
+        loan_crm.decide(conn, pid, "approve", "Approver")
+        self.assertEqual(loan_crm.apply_change(conn, pid)["new_value"], "conditional-approval")
+        self.assertEqual(loan_crm.get_deal(conn, "D-105")["stage"], "conditional-approval")
+        self.assertEqual(loan_crm.escalate(conn, "r", "D-101", "bot", "other", "check"), 1)
+
+    def test_a_migrated_database_can_be_reseeded(self):
+        conn = loan_crm.connect(self.db)
+        self.addCleanup(conn.close)
+        self.assertEqual(loan_crm.seed(conn, TODAY), 8)
+        self.assertEqual(loan_crm.list_actions(conn), [])
+
+
+# --- v2: seed, deal memory ---------------------------------------------------------
+
+class SeedV2Tests(CrmTestCase):
+    def test_d105_notes_say_the_lender_approved_yesterday(self):
+        deal = loan_crm.get_deal(self.conn, "D-105")
+        self.assertEqual(deal["notes"], "Lender C emailed a conditional approval on 2026-12-13. "
+                                        "CRM stage not updated yet.")
+        self.assertEqual(deal["stage"], "submitted")
+        self.assertEqual(len(loan_crm.list_deals(self.conn)), 8)
+
+    def test_seed_wipes_the_new_tables_and_briefing_files_only(self):
+        loan_crm.escalate(self.conn, RUN, "D-101", "bot", "other", "x")
+        loan_crm.save_briefing(self.conn, RUN, "Title", "Body")
+        loan_crm.save_call_task(self.conn, RUN, "D-101", "r", "t")
+        folder = self.db.parent / "briefings"
+        (folder / "notes.txt").write_text("keep", encoding="utf-8")
+        self.assertEqual(len(list(folder.glob("*.md"))), 1)
+        loan_crm.seed(self.conn, TODAY)
+        self.assertEqual(loan_crm.list_escalations(self.conn, ""), [])
+        self.assertIsNone(loan_crm.latest_briefing(self.conn))
+        self.assertEqual(loan_crm.list_call_tasks(self.conn, ""), [])
+        self.assertEqual(list(folder.glob("*.md")), [])
+        self.assertTrue((folder / "notes.txt").exists())
+
+    def test_seed_restarts_the_new_tables_ids(self):
+        self.assertEqual(loan_crm.escalate(self.conn, RUN, "", "bot", "other", "x"), 1)
+        self.assertEqual(loan_crm.save_briefing(self.conn, RUN, "T", "B"), 1)
+        self.assertEqual(loan_crm.save_call_task(self.conn, RUN, "D-101", "r", "t"), 1)
+        loan_crm.seed(self.conn, TODAY)
+        self.assertEqual(loan_crm.escalate(self.conn, RUN, "", "bot", "other", "x"), 1)
+        self.assertEqual(loan_crm.save_briefing(self.conn, RUN, "T", "B"), 1)
+        self.assertEqual(loan_crm.save_call_task(self.conn, RUN, "D-101", "r", "t"), 1)
+
+    def test_failed_seed_keeps_the_new_tables(self):
+        loan_crm.escalate(self.conn, RUN, "", "bot", "other", "keep me")
+        loan_crm.save_briefing(self.conn, RUN, "T", "B")
+        with patch.object(loan_crm, "_DEALS", loan_crm._DEALS + loan_crm._DEALS[:1]):
+            with self.assertRaises(sqlite3.IntegrityError):
+                loan_crm.seed(self.conn, TODAY)
+        self.assertEqual(len(loan_crm.list_escalations(self.conn)), 1)
+        self.assertEqual(len(list((self.db.parent / "briefings").glob("*.md"))), 1)
+
+
+class DealMemoryTests(CrmTestCase):
+    def test_get_deal_recent_actions_empty_then_filled(self):
+        self.assertEqual(loan_crm.get_deal(self.conn, "D-101")["recent_actions"], [])
+        aid = self.queue()
+        loan_crm.decide(self.conn, aid, "approve", "Approver", "fine")
+        recent = loan_crm.get_deal(self.conn, "D-101")["recent_actions"]
+        self.assertEqual(len(recent), 1)
+        self.assertEqual(set(recent[0]), {"id", "kind", "status", "subject", "field", "new_value",
+                                          "decision_note", "created_at", "decided_at"})
+        self.assertEqual((recent[0]["id"], recent[0]["kind"], recent[0]["status"], recent[0]["subject"],
+                          recent[0]["decision_note"]), (aid, "message", "approved", "Documents needed", "fine"))
+
+    def test_recent_actions_keeps_the_last_five_newest_first_for_that_deal_only(self):
+        loose = dict(G, cooldown_days=0)
+        ids = [loan_crm.queue_message(self.conn, RUN, "D-101", "email", "alex.rivers@example.com", f"S{i}", good(),
+                                      "w", "c", guardrails=loose) for i in range(6)]
+        self.queue(deal="D-106", recipient="sam.whitfield@example.com")
+        recent = loan_crm.get_deal(self.conn, "D-101")["recent_actions"]
+        self.assertEqual([r["id"] for r in recent], list(reversed(ids))[:5])
+
+    def test_recent_actions_include_changes_with_field_and_value(self):
+        pid = loan_crm.propose_change(self.conn, RUN, "D-105", "stage", "conditional-approval", "why", "pc")
+        r = loan_crm.get_deal(self.conn, "D-105")["recent_actions"][0]
+        self.assertEqual((r["id"], r["kind"], r["status"], r["field"], r["new_value"], r["subject"]),
+                         (pid, "change", "pending", "stage", "conditional-approval", "Change stage"))
+
+    def test_list_actions_kind_filter(self):
+        m = self.queue()
+        c = loan_crm.propose_change(self.conn, RUN, "D-105", "stage", "conditional-approval", "why", "pc")
+        self.assertEqual([a["id"] for a in loan_crm.list_actions(self.conn)], [c, m])
+        self.assertEqual([a["id"] for a in loan_crm.list_actions(self.conn, kind="change")], [c])
+        self.assertEqual([a["id"] for a in loan_crm.list_actions(self.conn, kind="message")], [m])
+        self.assertEqual([a["id"] for a in loan_crm.list_actions(self.conn, status="pending", kind="change")], [c])
+        self.assertEqual(loan_crm.list_actions(self.conn, run_id="nope", kind="change"), [])
+
+
+# --- v2: CRM change proposals ------------------------------------------------------
+
+class ChangeTests(CrmTestCase):
+    def propose(self, deal="D-105", field="stage", value="conditional-approval", reason="Lender C emailed it",
+                by="pipeline-checker"):
+        return loan_crm.propose_change(self.conn, RUN, deal, field, value, reason, by)
+
+    def approved(self, **kw):
+        aid = self.propose(**kw)
+        loan_crm.decide(self.conn, aid, "approve", "Approver", "ok")
+        return aid
+
+    def stage(self, deal="D-105"):
+        return loan_crm.get_deal(self.conn, deal)["stage"]
+
+    def test_propose_creates_a_pending_change_card(self):
+        aid = self.propose()
+        a = self.action(aid)
+        self.assertEqual((a["kind"], a["channel"], a["recipient"], a["subject"], a["body"], a["status"]),
+                         ("change", "crm", "", "Change stage", "Lender C emailed it", "pending"))
+        self.assertEqual((a["deal_id"], a["field"], a["old_value"], a["new_value"], a["run_id"], a["drafted_by"]),
+                         ("D-105", "stage", "submitted", "conditional-approval", RUN, "pipeline-checker"))
+        self.assertEqual(a["purpose"], "service")
+        self.assertRegex(a["created_at"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d$")
+        self.assertEqual(self.stage(), "submitted")  # nothing changes until a person approves and apply runs
+        self.assertEqual(self.events(), ["change-proposed"])
+
+    def test_propose_unknown_deal_and_bad_field(self):
+        with self.assertRaises(KeyError):
+            self.propose(deal="D-999")
+        with self.assertRaises(ValueError) as cm:
+            self.propose(field="client")
+        for f in ("stage", "settlement_date", "docs_outstanding"):
+            self.assertIn(f, str(cm.exception))
+        with self.assertRaises(ValueError):
+            self.propose(field="")
+        self.assertEqual(loan_crm.list_actions(self.conn), [])
+
+    def test_stage_must_be_one_of_the_stages(self):
+        with self.assertRaises(ValueError) as cm:
+            self.propose(value="approved-ish")
+        self.assertIn("stage", str(cm.exception))
+        with self.assertRaises(ValueError):
+            self.propose(value="")
+        self.assertEqual(self.propose(value="unconditional-approval"), 1)
+
+    def test_settlement_date_must_be_a_calendar_date_in_iso_form(self):
+        for bad in ("2026-13-01", "2026-02-30", "17/12/2026", "20261217", "2026-W51-3", "tomorrow", ""):
+            with self.subTest(bad=bad):
+                with self.assertRaises(ValueError):
+                    self.propose(deal="D-107", field="settlement_date", value=bad)
+        aid = self.propose(deal="D-107", field="settlement_date", value="2026-12-30")
+        a = self.action(aid)
+        self.assertEqual((a["old_value"], a["new_value"], a["subject"]), ("", "2026-12-30", "Change settlement_date"))
+
+    def test_docs_outstanding_limit_and_empty_value(self):
+        with self.assertRaises(ValueError):
+            self.propose(deal="D-101", field="docs_outstanding", value="x" * 201)
+        self.assertEqual(self.propose(deal="D-101", field="docs_outstanding", value="x" * 200), 1)
+        aid = self.propose(deal="D-106", field="docs_outstanding", value="", reason="ID received")
+        self.assertEqual(self.action(aid)["new_value"], "")
+
+    def test_value_equal_to_current_is_refused(self):
+        with self.assertRaises(ValueError) as cm:
+            self.propose(value="submitted")
+        self.assertEqual(str(cm.exception), "D-105 stage is already submitted")
+        with self.assertRaises(ValueError):
+            self.propose(deal="D-103", field="docs_outstanding", value="")  # already empty
+        aid = self.approved()
+        loan_crm.apply_change(self.conn, aid)
+        with self.assertRaises(ValueError) as cm:
+            self.propose(value="conditional-approval")
+        self.assertEqual(str(cm.exception), "D-105 stage is already conditional-approval")
+
+    def test_empty_reason_refused(self):
+        for reason in ("", "   ", None):
+            with self.assertRaises(ValueError):
+                self.propose(reason=reason)
+        self.assertEqual(loan_crm.list_actions(self.conn), [])
+
+    def test_second_pending_change_for_the_same_deal_and_field_refused(self):
+        first = self.propose()
+        with self.assertRaises(ValueError) as cm:
+            self.propose(value="unconditional-approval")
+        self.assertIn("pending", str(cm.exception))
+        self.assertIn(f"#{first}", str(cm.exception))
+        self.propose(deal="D-105", field="docs_outstanding", value="ID", reason="r")  # other field is fine
+        self.propose(deal="D-106", value="submitted")  # other deal is fine
+        loan_crm.decide(self.conn, first, "reject", "Approver", "no")
+        self.assertEqual(self.propose(value="unconditional-approval"), first + 3)  # rejected no longer blocks
+
+    def test_approve_then_apply_updates_the_deal(self):
+        aid = self.approved()
+        self.assertEqual(self.stage(), "submitted")  # approving alone does not change the deal
+        out = loan_crm.apply_change(self.conn, aid)
+        self.assertEqual(out, {"deal_id": "D-105", "field": "stage", "old_value": "submitted",
+                               "new_value": "conditional-approval"})
+        self.assertEqual(self.stage(), "conditional-approval")
+        a = self.action(aid)
+        self.assertEqual((a["status"], a["decided_by"]), ("applied", "Approver"))
+        self.assertRegex(a["applied_at"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d$")
+        self.assertEqual(self.events(), ["change-proposed", "decided", "change-applied"])
+        self.assertEqual(loan_crm.get_deal(self.conn, "D-105")["recent_actions"][0]["status"], "applied")
+
+    def test_apply_sets_a_date_and_clears_docs(self):
+        d = self.approved(deal="D-107", field="settlement_date", value="2026-12-30")
+        loan_crm.apply_change(self.conn, d)
+        self.assertEqual(loan_crm.get_deal(self.conn, "D-107")["settlement_date"], "2026-12-30")
+        c = self.approved(deal="D-101", field="docs_outstanding", value="", reason="all received")
+        out = loan_crm.apply_change(self.conn, c)
+        self.assertEqual((out["old_value"], out["new_value"]), ("2 recent payslips, 3 months bank statements", ""))
+        self.assertEqual(loan_crm.get_deal(self.conn, "D-101")["docs_outstanding"], "")
+
+    def test_apply_twice_refused(self):
+        aid = self.approved()
+        loan_crm.apply_change(self.conn, aid)
+        with self.assertRaises(ValueError) as cm:
+            loan_crm.apply_change(self.conn, aid)
+        self.assertEqual(str(cm.exception), f"action {aid} has not been approved by a person (status: applied)")
+
+    def test_apply_refused_unless_approved(self):
+        aid = self.propose()
+        with self.assertRaises(ValueError) as cm:
+            loan_crm.apply_change(self.conn, aid)
+        self.assertEqual(str(cm.exception), f"action {aid} has not been approved by a person (status: pending)")
+        loan_crm.decide(self.conn, aid, "reject", "Approver", "no")
+        with self.assertRaises(ValueError) as cm:
+            loan_crm.apply_change(self.conn, aid)
+        self.assertIn("(status: rejected)", str(cm.exception))
+        self.assertEqual(self.stage(), "submitted")
+
+    def test_apply_unknown_action_and_message_action(self):
+        with self.assertRaises(KeyError):
+            loan_crm.apply_change(self.conn, 99)
+        m = self.queue()
+        loan_crm.decide(self.conn, m, "approve", "Approver")
+        with self.assertRaises(ValueError) as cm:
+            loan_crm.apply_change(self.conn, m)
+        self.assertEqual(str(cm.exception), f"action {m} is a message; use send_message")
+        self.assertEqual(self.action(m)["status"], "approved")
+
+    def test_apply_refused_when_the_field_changed_since_the_proposal(self):
+        aid = self.approved()
+        self.conn.execute("UPDATE deals SET stage = 'unconditional-approval' WHERE id = 'D-105'")
+        self.conn.commit()
+        with self.assertRaises(ValueError) as cm:
+            loan_crm.apply_change(self.conn, aid)
+        self.assertEqual(str(cm.exception), "D-105 stage changed since the proposal (now unconditional-approval); "
+                                            "propose again")
+        self.assertEqual(self.stage(), "unconditional-approval")
+        a = self.action(aid)
+        self.assertEqual(a["status"], "approved")  # stays approved, not applied
+        self.assertIsNone(a["applied_at"])
+        self.assertNotIn("change-applied", self.events())
+
+    def test_apply_refused_when_a_null_field_was_filled_since(self):
+        aid = self.approved(deal="D-107", field="settlement_date", value="2026-12-30")
+        self.conn.execute("UPDATE deals SET settlement_date = '2026-12-20' WHERE id = 'D-107'")
+        self.conn.commit()
+        with self.assertRaises(ValueError) as cm:
+            loan_crm.apply_change(self.conn, aid)
+        self.assertIn("settlement_date changed since the proposal (now 2026-12-20)", str(cm.exception))
+
+    def test_apply_claims_the_row_so_a_stale_caller_cannot_apply_twice(self):
+        aid = self.approved()
+        stale = self.conn.execute("SELECT * FROM actions WHERE id = ?", (aid,)).fetchone()  # still approved
+        loan_crm.apply_change(self.conn, aid)
+        self.conn.execute("UPDATE deals SET stage = 'submitted' WHERE id = 'D-105'")  # put the old value back
+        self.conn.commit()
+        real = loan_crm._action_row
+        calls = []
+
+        def fake(conn, action_id):
+            calls.append(action_id)
+            return stale if len(calls) == 1 else real(conn, action_id)
+
+        with patch.object(loan_crm, "_action_row", side_effect=fake):
+            with self.assertRaises(ValueError) as cm:
+                loan_crm.apply_change(self.conn, aid)
+        self.assertEqual(str(cm.exception), f"action {aid} has not been approved by a person (status: applied)")
+        self.assertEqual(self.stage(), "submitted")  # the second apply did nothing
+        self.assertEqual(self.events().count("change-applied"), 1)
+
+    def test_apply_ignores_a_tampered_field_name(self):
+        aid = self.approved()
+        self.conn.execute("UPDATE actions SET field = 'client' WHERE id = ?", (aid,))
+        self.conn.commit()
+        with self.assertRaises(ValueError):
+            loan_crm.apply_change(self.conn, aid)
+        self.assertEqual(loan_crm.get_deal(self.conn, "D-105")["client"], "Grace Liu")
+        self.assertEqual(self.action(aid)["status"], "approved")
+
+    def test_send_message_refuses_a_change(self):
+        aid = self.propose()
+        expected = f"action {aid} is a CRM change; use apply_change"
+        with self.assertRaises(ValueError) as cm:  # while pending
+            loan_crm.send_message(self.conn, aid)
+        self.assertEqual(str(cm.exception), expected)
+        loan_crm.decide(self.conn, aid, "approve", "Approver")
+        with self.assertRaises(ValueError) as cm:  # and once approved
+            loan_crm.send_message(self.conn, aid)
+        self.assertEqual(str(cm.exception), expected)
+        self.assertEqual(self.action(aid)["status"], "approved")
+        self.assertFalse(loan_crm.outbox_dir(self.db).exists() and any(loan_crm.outbox_dir(self.db).iterdir()))
+
+    def test_decide_works_for_changes(self):
+        aid = self.propose()
+        loan_crm.decide(self.conn, aid, "reject", "Approver", "Client asked for a call instead")
+        a = self.action(aid)
+        self.assertEqual((a["status"], a["decision_note"]), ("rejected", "Client asked for a call instead"))
+        with self.assertRaises(ValueError):
+            loan_crm.decide(self.conn, aid, "approve", "Approver")
+
+    def test_stage_value_whitespace_is_trimmed(self):
+        aid = self.propose(value="  conditional-approval ")
+        self.assertEqual(self.action(aid)["new_value"], "conditional-approval")
+
+
+# --- v2: escalations ---------------------------------------------------------------
+
+class EscalationTests(CrmTestCase):
+    def test_escalate_creates_an_open_item(self):
+        eid = loan_crm.escalate(self.conn, RUN, "D-102", "compliance-checker", "failed-check", "Failed twice")
+        self.assertEqual(eid, 1)
+        e = loan_crm.list_escalations(self.conn)[0]
+        self.assertEqual((e["id"], e["run_id"], e["deal_id"], e["raised_by"], e["kind"], e["reason"], e["status"]),
+                         (1, RUN, "D-102", "compliance-checker", "failed-check", "Failed twice", "open"))
+        self.assertRegex(e["created_at"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d$")
+        self.assertIsNone(e["resolved_by"])
+        self.assertEqual(self.events(), ["escalated"])
+
+    def test_whole_run_escalation_uses_empty_deal_id(self):
+        eid = loan_crm.escalate(self.conn, RUN, "", "head-of-staff", "tool-error", "queue failed twice")
+        self.assertEqual(loan_crm.list_escalations(self.conn)[0]["deal_id"], "")
+        self.assertEqual(eid, 1)
+
+    def test_escalate_validation(self):
+        with self.assertRaises(KeyError):
+            loan_crm.escalate(self.conn, RUN, "D-999", "bot", "other", "x")
+        with self.assertRaises(ValueError):
+            loan_crm.escalate(self.conn, RUN, "D-101", "bot", "weird", "x")
+        for reason in ("", "   ", None):
+            with self.assertRaises(ValueError):
+                loan_crm.escalate(self.conn, RUN, "D-101", "bot", "other", reason)
+        with self.assertRaises(ValueError):
+            loan_crm.escalate(self.conn, RUN, "D-101", "bot", "other", "x" * 501)
+        self.assertEqual(loan_crm.list_escalations(self.conn, ""), [])
+        for i, kind in enumerate(("failed-check", "guardrail", "tool-error", "needs-judgement", "other")):
+            self.assertEqual(loan_crm.escalate(self.conn, RUN, "D-101", "bot", kind, "x" * 500), i + 1)
+
+    def test_resolve_records_who_when_and_the_note(self):
+        eid = loan_crm.escalate(self.conn, RUN, "D-101", "bot", "other", "look at this")
+        loan_crm.resolve_escalation(self.conn, eid, "Approver", "phoned the client")
+        e = loan_crm.list_escalations(self.conn, "resolved")[0]
+        self.assertEqual((e["status"], e["resolved_by"], e["resolution_note"]), ("resolved", "Approver", "phoned the client"))
+        self.assertRegex(e["resolved_at"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d$")
+        self.assertEqual(loan_crm.list_escalations(self.conn), [])
+        self.assertEqual(self.events(), ["escalated", "escalation-resolved"])
+
+    def test_resolve_unknown_and_twice(self):
+        with self.assertRaises(KeyError):
+            loan_crm.resolve_escalation(self.conn, 9, "Approver")
+        eid = loan_crm.escalate(self.conn, RUN, "D-101", "bot", "other", "x")
+        loan_crm.resolve_escalation(self.conn, eid, "Approver")
+        with self.assertRaises(ValueError) as cm:
+            loan_crm.resolve_escalation(self.conn, eid, "Someone", "again")
+        self.assertIn("already resolved", str(cm.exception))
+        e = loan_crm.list_escalations(self.conn, "resolved")[0]
+        self.assertEqual((e["resolved_by"], e["resolution_note"]), ("Approver", ""))
+
+    def test_list_escalations_newest_first_with_status_filter(self):
+        a = loan_crm.escalate(self.conn, RUN, "D-101", "bot", "other", "a")
+        b = loan_crm.escalate(self.conn, RUN, "D-102", "bot", "other", "b")
+        c = loan_crm.escalate(self.conn, RUN, "", "bot", "other", "c")
+        loan_crm.resolve_escalation(self.conn, b, "Approver")
+        self.assertEqual([e["id"] for e in loan_crm.list_escalations(self.conn)], [c, a])
+        self.assertEqual([e["id"] for e in loan_crm.list_escalations(self.conn, "resolved")], [b])
+        self.assertEqual([e["id"] for e in loan_crm.list_escalations(self.conn, "")], [c, b, a])
+
+    def test_resolve_claims_the_row_so_a_stale_caller_loses(self):
+        eid = loan_crm.escalate(self.conn, RUN, "D-101", "bot", "other", "x")
+        stale = self.conn.execute("SELECT * FROM escalations WHERE id = ?", (eid,)).fetchone()  # still open
+        loan_crm.resolve_escalation(self.conn, eid, "First", "one")
+        real = loan_crm._escalation_row
+        calls = []
+
+        def fake(conn, esc_id):
+            calls.append(esc_id)
+            return stale if len(calls) == 1 else real(conn, esc_id)
+
+        with patch.object(loan_crm, "_escalation_row", side_effect=fake):
+            with self.assertRaises(ValueError) as cm:
+                loan_crm.resolve_escalation(self.conn, eid, "Second", "two")
+        self.assertIn("already resolved", str(cm.exception))
+        e = loan_crm.list_escalations(self.conn, "resolved")[0]
+        self.assertEqual((e["resolved_by"], e["resolution_note"]), ("First", "one"))
+        self.assertEqual(self.events().count("escalation-resolved"), 1)
+
+
+# --- v2: briefings -----------------------------------------------------------------
+
+class BriefingTests(CrmTestCase):
+    def test_no_briefing_yet(self):
+        self.assertIsNone(loan_crm.latest_briefing(self.conn))
+
+    def test_save_writes_the_row_and_a_dated_markdown_file(self):
+        bid = loan_crm.save_briefing(self.conn, RUN, "Daily briefing", "Two deals need attention.")
+        self.assertEqual(bid, 1)
+        b = loan_crm.latest_briefing(self.conn)
+        self.assertEqual((b["id"], b["run_id"], b["title"], b["body"]), (1, RUN, "Daily briefing",
+                                                                          "Two deals need attention."))
+        path = self.db.parent / "briefings" / f"{b['created_at'][:10]}-1.md"
+        self.assertTrue(path.is_file(), list((self.db.parent / "briefings").iterdir()))
+        text = path.read_text(encoding="utf-8")
+        self.assertIn("Daily briefing", text)
+        self.assertIn("Two deals need attention.", text)
+        self.assertEqual(self.events(), ["briefing-saved"])
+
+    def test_latest_briefing_is_the_newest(self):
+        loan_crm.save_briefing(self.conn, RUN, "First", "a")
+        loan_crm.save_briefing(self.conn, RUN, "Second", "b")
+        self.assertEqual(loan_crm.latest_briefing(self.conn)["title"], "Second")
+        self.assertEqual(len(list((self.db.parent / "briefings").glob("*.md"))), 2)
+
+    def test_limits(self):
+        with self.assertRaises(ValueError):
+            loan_crm.save_briefing(self.conn, RUN, "t" * 121, "body")
+        with self.assertRaises(ValueError):
+            loan_crm.save_briefing(self.conn, RUN, "title", "")
+        with self.assertRaises(ValueError):
+            loan_crm.save_briefing(self.conn, RUN, "title", "   ")
+        with self.assertRaises(ValueError):
+            loan_crm.save_briefing(self.conn, RUN, "title", "b" * 6001)
+        with self.assertRaises(ValueError):
+            loan_crm.save_briefing(self.conn, RUN, "  ", "body")
+        self.assertIsNone(loan_crm.latest_briefing(self.conn))
+        self.assertEqual(loan_crm.save_briefing(self.conn, RUN, "t" * 120, "b" * 6000), 1)
+
+    def test_in_memory_database_keeps_the_row_without_a_file(self):
+        mem = sqlite3.connect(":memory:")
+        mem.row_factory = sqlite3.Row
+        self.addCleanup(mem.close)
+        loan_crm.init_db(mem)
+        self.assertEqual(loan_crm.save_briefing(mem, RUN, "T", "B"), 1)
+        self.assertEqual(loan_crm.latest_briefing(mem)["body"], "B")
+
+    def test_a_failed_file_write_leaves_no_row(self):
+        (self.db.parent / "briefings").write_text("not a folder", encoding="utf-8")
+        with self.assertRaises(OSError):
+            loan_crm.save_briefing(self.conn, RUN, "T", "B")
+        self.assertIsNone(loan_crm.latest_briefing(self.conn))
+
+
+# --- v2: call tasks ----------------------------------------------------------------
+
+class CallTaskTests(CrmTestCase):
+    def test_save_creates_an_open_task(self):
+        tid = loan_crm.save_call_task(self.conn, RUN, "D-101", "Client asked for a call instead",
+                                      "Ask about payslips", "high")
+        self.assertEqual(tid, 1)
+        t = loan_crm.list_call_tasks(self.conn)[0]
+        self.assertEqual((t["id"], t["run_id"], t["deal_id"], t["reason"], t["talking_points"], t["priority"],
+                          t["status"]), (1, RUN, "D-101", "Client asked for a call instead",
+                                         "Ask about payslips", "high", "open"))
+        self.assertRegex(t["created_at"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d$")
+        self.assertIsNone(t["done_by"])
+        self.assertEqual(self.events(), ["call-task"])
+
+    def test_priority_defaults_to_normal_and_is_validated(self):
+        loan_crm.save_call_task(self.conn, RUN, "D-101", "r", "t")
+        self.assertEqual(loan_crm.list_call_tasks(self.conn)[0]["priority"], "normal")
+        with self.assertRaises(ValueError):
+            loan_crm.save_call_task(self.conn, RUN, "D-102", "r", "t", "urgent")
+
+    def test_validation(self):
+        with self.assertRaises(KeyError):
+            loan_crm.save_call_task(self.conn, RUN, "D-999", "r", "t")
+        for reason in ("", "  ", None):
+            with self.assertRaises(ValueError):
+                loan_crm.save_call_task(self.conn, RUN, "D-101", reason, "t")
+        self.assertEqual(loan_crm.list_call_tasks(self.conn, ""), [])
+
+    def test_second_open_task_for_the_same_deal_refused_until_done(self):
+        first = loan_crm.save_call_task(self.conn, RUN, "D-101", "r", "t")
+        with self.assertRaises(ValueError) as cm:
+            loan_crm.save_call_task(self.conn, RUN, "D-101", "again", "t")
+        self.assertEqual(str(cm.exception), f"D-101 already has an open call task #{first}")
+        self.assertEqual(loan_crm.save_call_task(self.conn, RUN, "D-102", "r", "t"), first + 1)
+        loan_crm.mark_call_done(self.conn, first, "Caller")
+        self.assertEqual(loan_crm.save_call_task(self.conn, RUN, "D-101", "again", "t"), first + 2)
+
+    def test_mark_done_records_who_and_when(self):
+        tid = loan_crm.save_call_task(self.conn, RUN, "D-101", "r", "t")
+        loan_crm.mark_call_done(self.conn, tid, "Caller")
+        t = loan_crm.list_call_tasks(self.conn, "done")[0]
+        self.assertEqual((t["status"], t["done_by"]), ("done", "Caller"))
+        self.assertRegex(t["done_at"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d$")
+        self.assertEqual(loan_crm.list_call_tasks(self.conn), [])
+        self.assertEqual(self.events(), ["call-task", "call-done"])
+
+    def test_mark_done_unknown_and_twice(self):
+        with self.assertRaises(KeyError):
+            loan_crm.mark_call_done(self.conn, 5, "Caller")
+        tid = loan_crm.save_call_task(self.conn, RUN, "D-101", "r", "t")
+        loan_crm.mark_call_done(self.conn, tid, "Caller")
+        with self.assertRaises(ValueError):
+            loan_crm.mark_call_done(self.conn, tid, "Other")
+        self.assertEqual(loan_crm.list_call_tasks(self.conn, "done")[0]["done_by"], "Caller")
+
+    def test_mark_done_claims_the_row_so_a_stale_caller_loses(self):
+        tid = loan_crm.save_call_task(self.conn, RUN, "D-101", "r", "t")
+        stale = self.conn.execute("SELECT * FROM call_tasks WHERE id = ?", (tid,)).fetchone()  # still open
+        loan_crm.mark_call_done(self.conn, tid, "First")
+        real = loan_crm._call_task_row
+        calls = []
+
+        def fake(conn, task_id):
+            calls.append(task_id)
+            return stale if len(calls) == 1 else real(conn, task_id)
+
+        with patch.object(loan_crm, "_call_task_row", side_effect=fake):
+            with self.assertRaises(ValueError):
+                loan_crm.mark_call_done(self.conn, tid, "Second")
+        self.assertEqual(loan_crm.list_call_tasks(self.conn, "done")[0]["done_by"], "First")
+        self.assertEqual(self.events().count("call-done"), 1)
+
+    def test_list_call_tasks_newest_first_with_status_filter(self):
+        a = loan_crm.save_call_task(self.conn, RUN, "D-101", "r", "t")
+        b = loan_crm.save_call_task(self.conn, RUN, "D-102", "r", "t")
+        c = loan_crm.save_call_task(self.conn, RUN, "D-103", "r", "t")
+        loan_crm.mark_call_done(self.conn, b, "Caller")
+        self.assertEqual([t["id"] for t in loan_crm.list_call_tasks(self.conn)], [c, a])
+        self.assertEqual([t["id"] for t in loan_crm.list_call_tasks(self.conn, "done")], [b])
+        self.assertEqual([t["id"] for t in loan_crm.list_call_tasks(self.conn, "")], [c, b, a])
+
+
+# --- v2: pipeline summary ----------------------------------------------------------
+
+class PipelineSummaryTests(CrmTestCase):
+    def summary(self):
+        return loan_crm.pipeline_summary(self.conn, today=TODAY)
+
+    def test_totals_by_stage_match_the_seed_and_zero_stages_are_present(self):
+        s = self.summary()
+        self.assertEqual(list(s["by_stage"]), list(loan_crm.STAGES))
+        got = {k: (v["count"], v["loan_amount"]) for k, v in s["by_stage"].items()}
+        self.assertEqual(got, {
+            "lead": (1, 0), "application": (0, 0), "docs-outstanding": (2, 620000 + 455000),
+            "submitted": (1, 530000), "conditional-approval": (1, 845000),
+            "unconditional-approval": (1, 980000), "settlement-booked": (1, 710000), "settled": (1, 390000)})
+        self.assertEqual(sum(v["count"] for v in s["by_stage"].values()), 8)
+
+    def test_settlements_and_approvals_in_the_next_seven_days(self):
+        s = self.summary()
+        self.assertEqual(s["settlements_next_7_days"],
+                         [{"deal_id": "D-103", "client": "Tom and Mia Okafor", "settlement_date": "2026-12-19"}])
+        self.assertEqual(s["approvals_expiring_next_7_days"],
+                         [{"deal_id": "D-102", "client": "Priya Nandakumar", "approval_expires": "2026-12-17"}])
+
+    def test_the_seven_day_window_edges(self):
+        self.conn.execute("UPDATE deals SET settlement_date = ? WHERE id = 'D-101'", ("2026-12-14",))  # today
+        self.conn.execute("UPDATE deals SET settlement_date = ? WHERE id = 'D-106'", ("2026-12-21",))  # +7
+        self.conn.execute("UPDATE deals SET settlement_date = ? WHERE id = 'D-104'", ("2026-12-22",))  # +8
+        self.conn.execute("UPDATE deals SET settlement_date = ? WHERE id = 'D-105'", ("2026-12-13",))  # yesterday
+        self.conn.commit()
+        ids = [r["deal_id"] for r in self.summary()["settlements_next_7_days"]]
+        self.assertEqual(ids, ["D-101", "D-103", "D-106"])  # soonest first
+
+    def test_activity_last_24h_counts_what_happened(self):
+        zero = {"queued": 0, "approved": 0, "rejected": 0, "sent": 0, "changes_applied": 0}
+        self.assertEqual(self.summary()["activity_last_24h"], zero)
+        a = self.queue()
+        b = self.queue(deal="D-106", recipient="sam.whitfield@example.com")
+        self.queue(deal="D-102", recipient="priya.nandakumar@example.com")
+        loan_crm.decide(self.conn, a, "approve", "Approver")
+        loan_crm.send_message(self.conn, a)
+        loan_crm.decide(self.conn, b, "reject", "Approver", "no")
+        c = loan_crm.propose_change(self.conn, RUN, "D-105", "stage", "conditional-approval", "why", "pc")
+        loan_crm.decide(self.conn, c, "approve", "Approver")
+        loan_crm.apply_change(self.conn, c)
+        self.assertEqual(self.summary()["activity_last_24h"],
+                         {"queued": 3, "approved": 2, "rejected": 1, "sent": 1, "changes_applied": 1})
+
+    def test_activity_ignores_anything_older_than_24_hours(self):
+        a = self.queue()
+        loan_crm.decide(self.conn, a, "approve", "Approver")
+        loan_crm.send_message(self.conn, a)
+        old = ago(hours=25)
+        self.conn.execute("UPDATE actions SET created_at = ?, decided_at = ?, sent_at = ?", (old, old, old))
+        self.conn.commit()
+        self.assertEqual(self.summary()["activity_last_24h"],
+                         {"queued": 0, "approved": 0, "rejected": 0, "sent": 0, "changes_applied": 0})
+
+    def test_open_escalation_and_call_task_counts(self):
+        s = self.summary()
+        self.assertEqual((s["open_escalations"], s["open_call_tasks"]), (0, 0))
+        e = loan_crm.escalate(self.conn, RUN, "D-101", "bot", "other", "x")
+        loan_crm.escalate(self.conn, RUN, "", "bot", "other", "y")
+        loan_crm.save_call_task(self.conn, RUN, "D-101", "r", "t")
+        t = loan_crm.save_call_task(self.conn, RUN, "D-102", "r", "t")
+        loan_crm.resolve_escalation(self.conn, e, "Approver")
+        loan_crm.mark_call_done(self.conn, t, "Caller")
+        s = self.summary()
+        self.assertEqual((s["open_escalations"], s["open_call_tasks"]), (1, 1))
+
+    def test_today_defaults_to_the_real_date(self):
+        loan_crm.seed(self.conn, date.today())
+        s = loan_crm.pipeline_summary(self.conn)
+        self.assertEqual([r["deal_id"] for r in s["settlements_next_7_days"]], ["D-103"])
+        self.assertEqual([r["deal_id"] for r in s["approvals_expiring_next_7_days"]], ["D-102"])
+        self.assertEqual(set(s), {"by_stage", "settlements_next_7_days", "approvals_expiring_next_7_days",
+                                  "activity_last_24h", "open_escalations", "open_call_tasks"})
 
 
 if __name__ == "__main__":

@@ -3,10 +3,15 @@
 All data is FICTIONAL: made-up names, example.com emails, 0400 000 1xx mobiles, "Lender A/B/C".
 Nothing here contacts anyone: "send" writes a text file to the outbox folder next to the database.
 
-The action lifecycle is the demo's security control:
-  pending -> approved | rejected (by a person, via decide) -> sent (only from approved, via send_message).
+The action lifecycle is the demo's security control. An action is a message or a CRM change:
+  pending -> approved | rejected (by a person, via decide)
+  approved -> sent (a message, via send_message) or applied (a change, via apply_change).
+Messages must also pass the guardrails (guardrails.json) before they can be queued at all.
 """
+import copy
+import json
 import os
+import re
 import sqlite3
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -14,7 +19,18 @@ from pathlib import Path
 DEFAULT_DB = Path.home() / ".claude" / "orchestrator" / "team" / "loan_demo.db"
 
 CHANNELS = ("email", "sms")
+PURPOSES = ("service", "marketing")
 MAX_BODY = 2000
+
+STAGES = ("lead", "application", "docs-outstanding", "submitted", "conditional-approval",
+          "unconditional-approval", "settlement-booked", "settled")
+CHANGE_FIELDS = ("stage", "settlement_date", "docs_outstanding")
+ESCALATION_KINDS = ("failed-check", "guardrail", "tool-error", "needs-judgement", "other")
+PRIORITIES = ("high", "normal")
+MAX_DOCS = 200
+MAX_ESCALATION_REASON = 500
+MAX_BRIEFING_TITLE = 120
+MAX_BRIEFING_BODY = 6000
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS deals (
@@ -48,7 +64,13 @@ CREATE TABLE IF NOT EXISTS actions (
     decided_at TEXT,
     decision_note TEXT,
     created_at TEXT,
-    sent_at TEXT
+    sent_at TEXT,
+    kind TEXT NOT NULL DEFAULT 'message',
+    purpose TEXT DEFAULT 'service',
+    field TEXT,
+    old_value TEXT,
+    new_value TEXT,
+    applied_at TEXT
 );
 CREATE TABLE IF NOT EXISTS deal_notes (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -65,9 +87,52 @@ CREATE TABLE IF NOT EXISTS log (
     event TEXT,
     detail TEXT
 );
+CREATE TABLE IF NOT EXISTS escalations (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id TEXT,
+    deal_id TEXT,
+    raised_by TEXT,
+    kind TEXT,
+    reason TEXT,
+    status TEXT,
+    created_at TEXT,
+    resolved_by TEXT,
+    resolved_at TEXT,
+    resolution_note TEXT
+);
+CREATE TABLE IF NOT EXISTS briefings (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id TEXT,
+    title TEXT,
+    body TEXT,
+    created_at TEXT
+);
+CREATE TABLE IF NOT EXISTS call_tasks (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id TEXT,
+    deal_id TEXT,
+    reason TEXT,
+    talking_points TEXT,
+    priority TEXT,
+    status TEXT,
+    created_at TEXT,
+    done_by TEXT,
+    done_at TEXT
+);
 """
 
-_TABLES = ("deals", "actions", "deal_notes", "log")
+# columns added to `actions` after the first (13 Dec) schema; init_db adds any that an existing database lacks
+_ACTION_COLUMNS = (
+    ("kind", "TEXT NOT NULL DEFAULT 'message'"),
+    ("purpose", "TEXT DEFAULT 'service'"),
+    ("field", "TEXT"),
+    ("old_value", "TEXT"),
+    ("new_value", "TEXT"),
+    ("applied_at", "TEXT"),
+)
+
+_TABLES = ("deals", "actions", "deal_notes", "log", "escalations", "briefings", "call_tasks")
+_SEQUENCE_TABLES = ("actions", "deal_notes", "log", "escalations", "briefings", "call_tasks")
 
 
 def db_path():
@@ -79,12 +144,26 @@ def outbox_dir(db):
     return Path(db).parent / "outbox"
 
 
+def briefings_dir(db):
+    return Path(db).parent / "briefings"
+
+
 def _now():
     return datetime.now().isoformat(timespec="seconds")
 
 
 def init_db(conn):
+    """Create what is missing. A database made by an older SCHEMA gets the newer `actions` columns added."""
     conn.executescript(SCHEMA)
+    have = {r[1] for r in conn.execute("PRAGMA table_info(actions)")}
+    for name, decl in _ACTION_COLUMNS:
+        if name in have:
+            continue
+        try:
+            conn.execute(f"ALTER TABLE actions ADD COLUMN {name} {decl}")
+        except sqlite3.OperationalError as e:
+            if "duplicate column" not in str(e).lower():  # another connection migrated it first
+                raise
     conn.commit()
 
 
@@ -111,6 +190,11 @@ def _outbox_for(conn):
     return outbox_dir(f) if f else None
 
 
+def _briefings_for(conn):
+    f = _db_file(conn)
+    return briefings_dir(f) if f else None
+
+
 def _log(conn, run_id, actor, event, detail=""):
     conn.execute(
         "INSERT INTO log (run_id, ts, actor, event, detail) VALUES (?, ?, ?, ?, ?)",
@@ -128,10 +212,183 @@ def get_log(conn, run_id):
     return [dict(r) for r in rows]
 
 
+# --- guardrails --------------------------------------------------------------
+
+# Same values as team/workspace/rules/guardrails.json (a test keeps the two in step). Used when that file is absent
+# and whenever queue_message is called without guardrails, so a direct caller cannot skip them.
+DEFAULT_GUARDRAILS = {
+    "cooldown_days": 3,
+    "sign_off": "Demo Broker",
+    "sms_max_chars": 300,
+    "email_max_words": 120,
+    "banned_phrases": [
+        "guaranteed",
+        "guarantee",
+        "pre-approved",
+        "will be approved",
+        "lowest rate",
+        "risk-free",
+        "no credit check",
+        "ASAP",
+    ],
+    "block_id_numbers": True,
+    "marketing_opt_out": {"email": "unsubscribe", "sms": "STOP"},
+}
+
+GUARDRAILS_FILE = "guardrails.json"
+
+# Looks like an account, tax-file, card, ID or phone number: 8 or more digits in a row, or digit blocks split by a
+# space or hyphen: 3-3-3 (123 456 789), 4-3-3 (a phone: 0400 000 101) and 4-4 (1234 5678, a card's first groups).
+# Dates (2026-12-17, 17/12/2026, 17.12.2026, ISO date-times) have no such blocks; a year range (2026-2027) is allowed.
+_NUMBER_RE = re.compile(
+    r"\d{8,}"
+    r"|(?<!\d)\d{3}[ -]\d{3}[ -]\d{3}(?!\d)"
+    r"|(?<!\d)\d{4}[ -]\d{3}[ -]\d{3}(?!\d)"
+    r"|(?<!\d)(?!(?:19|20)\d{2}[ -](?:19|20)\d{2}(?!\d))\d{4}[ -]\d{4}(?!\d)")
+
+
+def _bad_guardrails(detail):
+    return ValueError(f"guardrails.json is not valid: {detail}; nothing can be queued until it is fixed")
+
+
+def _whole_number(key, value, minimum):
+    if isinstance(value, bool) or not isinstance(value, int) or value < minimum:
+        raise _bad_guardrails(f"{key} must be a whole number of at least {minimum}")
+    return value
+
+
+def _sign_off(key, value):
+    # an empty sign-off would switch the rule off, so the file is refused instead (fail closed)
+    if not isinstance(value, str) or not value.strip():
+        raise _bad_guardrails(f"{key} must be non-empty text")
+    return value
+
+
+def _phrase_list(key, value):
+    # an empty list, or a phrase such as "-" with no letter or digit (it would match nothing), would look like a rule
+    # while blocking nothing, so the file is refused instead (fail closed)
+    if (not isinstance(value, list) or not value
+            or not all(isinstance(p, str) and any(c.isalnum() for c in p) for p in value)):
+        raise _bad_guardrails(f"{key} must be a non-empty list of text phrases, each with at least one letter or digit")
+    return list(value)
+
+
+def _flag(key, value):
+    if not isinstance(value, bool):
+        raise _bad_guardrails(f"{key} must be true or false")
+    return value
+
+
+def _opt_outs(key, value):
+    if not isinstance(value, dict):
+        raise _bad_guardrails(f"{key} must be an object with an 'email' and an 'sms' text")
+    out = dict(DEFAULT_GUARDRAILS[key])
+    for channel, text in value.items():
+        if not isinstance(text, str) or not text.strip():
+            raise _bad_guardrails(f"{key}.{channel} must be non-empty text")
+        out[channel] = text
+    return out
+
+
+_GUARDRAIL_CHECKS = {
+    "cooldown_days": lambda k, v: _whole_number(k, v, 0),
+    "sign_off": _sign_off,
+    "sms_max_chars": lambda k, v: _whole_number(k, v, 1),
+    "email_max_words": lambda k, v: _whole_number(k, v, 1),
+    "banned_phrases": _phrase_list,
+    "block_id_numbers": _flag,
+    "marketing_opt_out": _opt_outs,
+}
+
+
+def load_guardrails(rules_dir):
+    """Read <rules_dir>/guardrails.json. A missing file gives the defaults; a broken one raises ValueError.
+
+    Keys that start with "_" (such as "_about") are ignored; keys left out keep their default; the known keys
+    are type-checked. Callers read this on every queue so an edit takes effect on the next call, and treat the
+    error as "refuse to queue" (fail closed).
+    """
+    g = copy.deepcopy(DEFAULT_GUARDRAILS)
+    path = Path(rules_dir) / GUARDRAILS_FILE
+    try:
+        text = path.read_text(encoding="utf-8-sig")
+    except FileNotFoundError:
+        return g
+    except (OSError, UnicodeDecodeError) as e:
+        raise _bad_guardrails(f"the file cannot be read ({type(e).__name__})") from None
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError as e:
+        raise _bad_guardrails(f"not valid JSON ({e.msg} at line {e.lineno} column {e.colno})") from None
+    if not isinstance(data, dict):
+        raise _bad_guardrails("the top level must be a JSON object")
+    for key, value in data.items():
+        if key.startswith("_") or key not in _GUARDRAIL_CHECKS:
+            continue
+        g[key] = _GUARDRAIL_CHECKS[key](key, value)
+    return g
+
+
+def _phrase_pattern(phrase):
+    """A whole-word, any-case pattern for a banned phrase that also catches the usual spellings of it.
+
+    A hyphen or space between the words is optional ("pre-approved", "pre approved", "preapproved"), the phrase may
+    end in "s" ("guarantees"), and a short word of letters may have dots between them ("A.S.A.P.").
+    A longer word that merely contains the phrase ("asaph", "guaranteeing") does not match."""
+    tokens = [t for t in re.split(r"[-\s]+", phrase) if t]
+    if not tokens:
+        return None
+    parts = [r"\.?".join(re.escape(c) for c in t) if t.isalpha() and 2 <= len(t) <= 5 else re.escape(t) for t in tokens]
+    return re.compile(r"(?<!\w)" + r"[-\s]*".join(parts) + r"s?(?!\w)", re.IGNORECASE)
+
+
+def check_guardrails(g, channel, purpose, body):
+    """Return one text per broken rule (empty list = the message may be queued). Pure: no database."""
+    body = body or ""
+    out = []
+    for phrase in g["banned_phrases"]:
+        pattern = _phrase_pattern(phrase)
+        if pattern is not None and pattern.search(body):
+            out.append(f"banned phrase '{phrase.strip()}'")
+    if channel == "sms" and len(body) > g["sms_max_chars"]:
+        out.append(f"SMS is {len(body)} characters; the limit is {g['sms_max_chars']}")
+    if channel == "email":
+        words = len(body.split())
+        if words > g["email_max_words"]:
+            out.append(f"email is {words} words; the limit is {g['email_max_words']}")
+    if g["sign_off"] and g["sign_off"] not in body:
+        out.append(f"missing sign-off '{g['sign_off']}'")
+    if g["block_id_numbers"] and _NUMBER_RE.search(body):
+        out.append("looks like an account, tax or ID number")
+    if purpose == "marketing":
+        opt_out = (g["marketing_opt_out"] or {}).get(channel)
+        if opt_out and opt_out.casefold() not in body.casefold():
+            out.append(f"marketing message without the opt-out text '{opt_out}'")
+    return out
+
+
+def _check_cooldown(conn, deal_id, g):
+    days = g["cooldown_days"]
+    if not days or days <= 0:
+        return
+    cutoff = (datetime.now() - timedelta(days=days)).isoformat(timespec="seconds")
+    # the clock starts when the client was sent it, or when it was drafted if it has not gone yet
+    row = conn.execute(
+        "SELECT status, COALESCE(sent_at, created_at), decided_at FROM actions WHERE deal_id = ? AND kind = 'message' "
+        "AND status IN ('pending', 'approved', 'sent') AND COALESCE(sent_at, created_at) >= ? ORDER BY id DESC LIMIT 1",
+        (deal_id, cutoff),
+    ).fetchone()
+    if row is not None:
+        status, when, decided = row[0], str(row[1])[:10], str(row[2] or row[1])[:10]
+        state = {"pending": f"pending since {when}", "approved": f"approved on {decided}"}.get(status, f"sent on {when}")
+        unit = "day" if days == 1 else "days"
+        raise ValueError(f"guardrail: {deal_id} already has a message {state}; one message per deal every {days} {unit}")
+
+
 # --- demo data ---------------------------------------------------------------
 
 # (id, client, email, stage, lender, amount, docs, last_contact offset, approval_expires offset,
-#  settlement_date offset, notes). Offsets are days from today; None = NULL.
+#  settlement_date offset, notes). Offsets are days from today; None = NULL. "{yesterday}" in notes becomes a date.
 _DEALS = [
     ("D-101", "Alex Rivers", "alex.rivers@example.com", "docs-outstanding", "Lender A", 620000,
      "2 recent payslips, 3 months bank statements", -6, None, None,
@@ -147,7 +404,7 @@ _DEALS = [
      "Enquiry received; no application started."),
     ("D-105", "Grace Liu", "grace.liu@example.com", "submitted", "Lender C", 530000,
      "", -2, None, None,
-     "Application with the lender for assessment."),
+     "Lender C emailed a conditional approval on {yesterday}. CRM stage not updated yet."),
     ("D-106", "Sam Whitfield", "sam.whitfield@example.com", "docs-outstanding", "Lender B", 455000,
      "photo ID", -1, None, None,
      "Photo ID still to be supplied."),
@@ -161,7 +418,10 @@ _DEALS = [
 
 
 def seed(conn, today: date):
-    """Wipe all four tables, insert the 8 fictional demo deals, then delete the outbox *.txt files. Returns 8."""
+    """Wipe every table, insert the 8 fictional demo deals, then delete the outbox *.txt and briefings *.md files.
+
+    Returns 8.
+    """
     def iso(offset):
         return None if offset is None else (today + timedelta(days=offset)).isoformat()
 
@@ -169,14 +429,15 @@ def seed(conn, today: date):
         for t in _TABLES:
             conn.execute(f"DELETE FROM {t}")
         # restart AUTOINCREMENT ids so a fresh demo starts at action #1 again
-        conn.execute("DELETE FROM sqlite_sequence WHERE name IN (?, ?, ?)", ("actions", "deal_notes", "log"))
+        marks = ", ".join("?" for _ in _SEQUENCE_TABLES)
+        conn.execute(f"DELETE FROM sqlite_sequence WHERE name IN ({marks})", _SEQUENCE_TABLES)
         for (did, client, email, stage, lender, amount, docs, lc, exp, settle, notes) in _DEALS:
             conn.execute(
                 "INSERT INTO deals (id, client, contact_email, contact_mobile, broker, stage, lender, loan_amount, "
                 "docs_outstanding, last_contact, approval_expires, settlement_date, notes) "
                 "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (did, client, email, "0400 000 1" + did[-2:], "Demo Broker", stage, lender, amount,
-                 docs, iso(lc), iso(exp), iso(settle), notes),
+                 docs, iso(lc), iso(exp), iso(settle), notes.replace("{yesterday}", iso(-1))),
             )
         conn.commit()
     except Exception:
@@ -186,6 +447,10 @@ def seed(conn, today: date):
     ob = _outbox_for(conn)
     if ob is not None and ob.is_dir():
         for f in ob.glob("*.txt"):
+            f.unlink()
+    bf = _briefings_for(conn)
+    if bf is not None and bf.is_dir():
+        for f in bf.glob("*.md"):
             f.unlink()
     return len(_DEALS)
 
@@ -211,6 +476,10 @@ def get_deal(conn, deal_id):
     deal = dict(_deal_row(conn, deal_id))
     notes = conn.execute("SELECT * FROM deal_notes WHERE deal_id = ? ORDER BY id", (deal_id,)).fetchall()
     deal["notes_log"] = [dict(n) for n in notes]
+    recent = conn.execute(
+        "SELECT id, kind, status, subject, field, new_value, decision_note, created_at, decided_at "
+        "FROM actions WHERE deal_id = ? ORDER BY id DESC LIMIT 5", (deal_id,)).fetchall()
+    deal["recent_actions"] = [dict(r) for r in recent]
     return deal
 
 
@@ -234,8 +503,12 @@ def _norm(s):
     return (s or "").strip().casefold()
 
 
-def queue_message(conn, run_id, deal_id, channel, recipient, subject, body, drafted_by, checked_by, check_note=""):
-    """Queue a draft as PENDING. Only to the deal's contact on file, and only after the compliance check."""
+def queue_message(conn, run_id, deal_id, channel, recipient, subject, body, drafted_by, checked_by, check_note="",
+                  purpose="service", guardrails=None):
+    """Queue a draft as PENDING. Only to the deal's contact on file, after the compliance check and the guardrails.
+
+    guardrails is the dict from load_guardrails; None means DEFAULT_GUARDRAILS (they cannot be skipped).
+    """
     deal = _deal_row(conn, deal_id)
     if channel not in CHANNELS:
         raise ValueError(f"channel must be 'email' or 'sms', not {channel!r}")
@@ -249,11 +522,18 @@ def queue_message(conn, run_id, deal_id, channel, recipient, subject, body, draf
         raise ValueError(f"body is too long ({len(body)} characters, maximum {MAX_BODY})")
     if not (checked_by or "").strip():
         raise ValueError("a draft must pass the compliance check before it is queued")
+    if purpose not in PURPOSES:
+        raise ValueError(f"purpose must be 'service' or 'marketing', not {purpose!r}")
+    g = DEFAULT_GUARDRAILS if guardrails is None else guardrails
+    violations = check_guardrails(g, channel, purpose, body)
+    if violations:
+        raise ValueError("guardrail: " + "; ".join(violations))
+    _check_cooldown(conn, deal_id, g)
     cur = conn.execute(
         "INSERT INTO actions (run_id, deal_id, channel, recipient, subject, body, drafted_by, checked_by, "
-        "check_note, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)",
+        "check_note, status, created_at, kind, purpose) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, 'message', ?)",
         (run_id or "", deal_id, channel, on_file, subject or "", body, drafted_by or "",
-         checked_by.strip(), check_note or "", _now()),
+         checked_by.strip(), check_note or "", _now(), purpose),
     )
     aid = cur.lastrowid
     _log(conn, run_id, drafted_by, "queued", f"#{aid} {deal_id} {channel} to {on_file}: {subject or ''}")
@@ -269,7 +549,7 @@ def _action_row(conn, action_id):
 
 
 def decide(conn, action_id, decision, decided_by, note=""):
-    """A person approves or rejects a pending action. Only pending actions can be decided."""
+    """A person approves or rejects a pending action (message or change). Only pending actions can be decided."""
     row = _action_row(conn, action_id)
     if decision not in ("approve", "reject"):
         raise ValueError("decision must be 'approve' or 'reject'")
@@ -306,6 +586,8 @@ def _header(value):
 def send_message(conn, action_id):
     """Write the approved message to the outbox folder and mark it sent. Refuses anything not approved by a person."""
     row = _action_row(conn, action_id)
+    if row["kind"] == "change":
+        raise ValueError(f"action {action_id} is a CRM change; use apply_change")
     if row["status"] != "approved":
         raise ValueError(f"action {action_id} has not been approved by a person (status: {row['status']})")
     ob = _outbox_for(conn)
@@ -341,7 +623,8 @@ def send_message(conn, action_id):
     return path
 
 
-def list_actions(conn, run_id="", status=""):
+def list_actions(conn, run_id="", status="", kind=""):
+    """Actions newest first. An empty run_id, status or kind means no filter on it."""
     sql, args = "SELECT * FROM actions", []
     where = []
     if run_id:
@@ -350,7 +633,301 @@ def list_actions(conn, run_id="", status=""):
     if status:
         where.append("status = ?")
         args.append(status)
+    if kind:
+        where.append("kind = ?")
+        args.append(kind)
     if where:
         sql += " WHERE " + " AND ".join(where)
     sql += " ORDER BY id DESC"
     return [dict(r) for r in conn.execute(sql, args).fetchall()]
+
+
+# --- CRM change proposals ----------------------------------------------------
+
+def _shown(value):
+    return value if value else "(empty)"
+
+
+def propose_change(conn, run_id, deal_id, field, new_value, reason, proposed_by):
+    """Queue a change to a deal field as a PENDING action. Nothing changes until a person approves and apply_change runs."""
+    deal = _deal_row(conn, deal_id)
+    if field not in CHANGE_FIELDS:
+        raise ValueError(f"field must be one of: {', '.join(CHANGE_FIELDS)} (not {field!r})")
+    new_value = ("" if new_value is None else str(new_value)).strip()
+    if field == "stage":
+        if new_value not in STAGES:
+            raise ValueError(f"stage must be one of: {', '.join(STAGES)}")
+    elif field == "settlement_date":
+        try:
+            if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", new_value):
+                raise ValueError
+            date.fromisoformat(new_value)
+        except ValueError:
+            raise ValueError("settlement_date must be a real date written YYYY-MM-DD") from None
+    elif len(new_value) > MAX_DOCS:
+        raise ValueError(f"docs_outstanding is too long ({len(new_value)} characters, maximum {MAX_DOCS})")
+    reason = (reason or "").strip()
+    if not reason:
+        raise ValueError("reason is empty")
+    if len(reason) > MAX_BODY:
+        raise ValueError(f"reason is too long ({len(reason)} characters, maximum {MAX_BODY})")
+    old_value = deal[field] if deal[field] is not None else ""
+    if old_value == new_value:
+        raise ValueError(f"{deal_id} {field} is already {_shown(new_value)}")
+    pending = conn.execute(
+        "SELECT id FROM actions WHERE deal_id = ? AND kind = 'change' AND field = ? AND status = 'pending' "
+        "ORDER BY id LIMIT 1", (deal_id, field)).fetchone()
+    if pending is not None:
+        raise ValueError(f"{deal_id} already has a pending change to {field} (action #{pending[0]})")
+    cur = conn.execute(
+        "INSERT INTO actions (run_id, deal_id, channel, recipient, subject, body, drafted_by, checked_by, "
+        "check_note, status, created_at, kind, purpose, field, old_value, new_value) "
+        "VALUES (?, ?, 'crm', '', ?, ?, ?, '', '', 'pending', ?, 'change', 'service', ?, ?, ?)",
+        (run_id or "", deal_id, f"Change {field}", reason, proposed_by or "", _now(), field, old_value, new_value),
+    )
+    aid = cur.lastrowid
+    _log(conn, run_id, proposed_by, "change-proposed",
+         f"#{aid} {deal_id} {field}: {_shown(old_value)} -> {_shown(new_value)}")
+    conn.commit()
+    return aid
+
+
+def apply_change(conn, action_id):
+    """Apply an APPROVED change to its deal. Refused unless a person approved it and the field is as it was proposed."""
+    row = _action_row(conn, action_id)
+    if row["kind"] != "change":
+        raise ValueError(f"action {action_id} is a message; use send_message")
+    if row["status"] != "approved":
+        raise ValueError(f"action {action_id} has not been approved by a person (status: {row['status']})")
+    field = row["field"]
+    if field not in CHANGE_FIELDS:  # the name goes into the SQL below, so only the known columns pass
+        raise ValueError(f"action {action_id} has an unknown field {field!r}")
+    deal_id = row["deal_id"]
+    old_value = row["old_value"] or ""
+    new_value = row["new_value"] or ""
+    # claim the action first so two callers cannot both apply it; undone below if the deal moved on
+    cur = conn.execute(
+        "UPDATE actions SET status = 'applied', applied_at = ? WHERE id = ? AND status = 'approved'",
+        (_now(), action_id),
+    )
+    if cur.rowcount != 1:
+        conn.rollback()
+        current = _action_row(conn, action_id)["status"]
+        raise ValueError(f"action {action_id} has not been approved by a person (status: {current})")
+    try:
+        cur = conn.execute(
+            f"UPDATE deals SET {field} = ? WHERE id = ? AND COALESCE({field}, '') = ?",
+            (new_value, deal_id, old_value),
+        )
+        if cur.rowcount != 1:
+            conn.rollback()  # the action goes back to approved
+            now = _deal_row(conn, deal_id)[field] or ""
+            raise ValueError(f"{deal_id} {field} changed since the proposal (now {now}); propose again")
+        _log(conn, row["run_id"], "crm", "change-applied",
+             f"#{row['id']} {deal_id} {field}: {_shown(old_value)} -> {_shown(new_value)}")
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    return {"deal_id": deal_id, "field": field, "old_value": old_value, "new_value": new_value}
+
+
+# --- escalations -------------------------------------------------------------
+
+def _escalation_row(conn, esc_id):
+    row = conn.execute("SELECT * FROM escalations WHERE id = ?", (esc_id,)).fetchone()
+    if row is None:
+        raise KeyError(f"unknown escalation {esc_id}")
+    return row
+
+
+def escalate(conn, run_id, deal_id, raised_by, kind, reason):
+    """Hand something to a person. deal_id '' means the whole run. Bots can raise these but cannot resolve them."""
+    deal_id = deal_id or ""
+    if deal_id:
+        _deal_row(conn, deal_id)
+    if kind not in ESCALATION_KINDS:
+        raise ValueError(f"kind must be one of: {', '.join(ESCALATION_KINDS)} (not {kind!r})")
+    reason = (reason or "").strip()
+    if not reason:
+        raise ValueError("reason is empty")
+    if len(reason) > MAX_ESCALATION_REASON:
+        raise ValueError(f"reason is too long ({len(reason)} characters, maximum {MAX_ESCALATION_REASON})")
+    cur = conn.execute(
+        "INSERT INTO escalations (run_id, deal_id, raised_by, kind, reason, status, created_at) "
+        "VALUES (?, ?, ?, ?, ?, 'open', ?)",
+        (run_id or "", deal_id, raised_by or "", kind, reason, _now()),
+    )
+    eid = cur.lastrowid
+    _log(conn, run_id, raised_by, "escalated", f"#{eid} {deal_id or 'run'} {kind}: {reason[:120]}")
+    conn.commit()
+    return eid
+
+
+def resolve_escalation(conn, esc_id, resolved_by, note=""):
+    """A person closes an open escalation with a note."""
+    row = _escalation_row(conn, esc_id)
+    if row["status"] != "open":
+        raise ValueError(f"escalation {esc_id} is already resolved")
+    cur = conn.execute(
+        "UPDATE escalations SET status = 'resolved', resolved_by = ?, resolved_at = ?, resolution_note = ? "
+        "WHERE id = ? AND status = 'open'",
+        (resolved_by or "", _now(), note or "", esc_id),
+    )
+    if cur.rowcount != 1:  # someone resolved it between the read and the update
+        conn.rollback()
+        raise ValueError(f"escalation {esc_id} is already resolved")
+    _log(conn, row["run_id"], resolved_by, "escalation-resolved",
+         f"#{row['id']} {row['deal_id'] or 'run'}" + (f": {note}" if note else ""))
+    conn.commit()
+
+
+def list_escalations(conn, status="open"):
+    """Escalations newest first. status '' means all."""
+    if status:
+        rows = conn.execute("SELECT * FROM escalations WHERE status = ? ORDER BY id DESC", (status,)).fetchall()
+    else:
+        rows = conn.execute("SELECT * FROM escalations ORDER BY id DESC").fetchall()
+    return [dict(r) for r in rows]
+
+
+# --- briefings ---------------------------------------------------------------
+
+def save_briefing(conn, run_id, title, body):
+    """Save the founder's briefing: a row in the database and a dated .md file in the briefings folder."""
+    title = _header(title)
+    body = (body or "").strip()
+    if not title:
+        raise ValueError("title is empty")
+    if len(title) > MAX_BRIEFING_TITLE:
+        raise ValueError(f"title is too long ({len(title)} characters, maximum {MAX_BRIEFING_TITLE})")
+    if not body:
+        raise ValueError("body is empty")
+    if len(body) > MAX_BRIEFING_BODY:
+        raise ValueError(f"body is too long ({len(body)} characters, maximum {MAX_BRIEFING_BODY})")
+    created = _now()
+    cur = conn.execute(
+        "INSERT INTO briefings (run_id, title, body, created_at) VALUES (?, ?, ?, ?)",
+        (run_id or "", title, body, created),
+    )
+    bid = cur.lastrowid
+    _log(conn, run_id, "briefing-writer", "briefing-saved", f"#{bid} {title}")
+    folder = _briefings_for(conn)
+    try:
+        if folder is not None:
+            folder.mkdir(parents=True, exist_ok=True)
+            (folder / f"{created[:10]}-{bid}.md").write_text(f"# {title}\n\n{body}\n", encoding="utf-8")
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    return bid
+
+
+def latest_briefing(conn):
+    row = conn.execute("SELECT * FROM briefings ORDER BY id DESC LIMIT 1").fetchone()
+    return dict(row) if row else None
+
+
+# --- call tasks --------------------------------------------------------------
+
+def _call_task_row(conn, task_id):
+    row = conn.execute("SELECT * FROM call_tasks WHERE id = ?", (task_id,)).fetchone()
+    if row is None:
+        raise KeyError(f"unknown call task {task_id}")
+    return row
+
+
+def save_call_task(conn, run_id, deal_id, reason, talking_points, priority="normal"):
+    """Add a deal to the call list. One open task per deal."""
+    _deal_row(conn, deal_id)
+    if priority not in PRIORITIES:
+        raise ValueError(f"priority must be 'high' or 'normal', not {priority!r}")
+    reason = (reason or "").strip()
+    talking_points = (talking_points or "").strip()
+    if not reason:
+        raise ValueError("reason is empty")
+    if len(reason) > MAX_BODY or len(talking_points) > MAX_BODY:
+        raise ValueError(f"reason and talking points must each be at most {MAX_BODY} characters")
+    open_task = conn.execute(
+        "SELECT id FROM call_tasks WHERE deal_id = ? AND status = 'open' ORDER BY id LIMIT 1", (deal_id,)).fetchone()
+    if open_task is not None:
+        raise ValueError(f"{deal_id} already has an open call task #{open_task[0]}")
+    cur = conn.execute(
+        "INSERT INTO call_tasks (run_id, deal_id, reason, talking_points, priority, status, created_at) "
+        "VALUES (?, ?, ?, ?, ?, 'open', ?)",
+        (run_id or "", deal_id, reason, talking_points, priority, _now()),
+    )
+    tid = cur.lastrowid
+    _log(conn, run_id, "call-list-writer", "call-task", f"#{tid} {deal_id} {priority}: {reason[:120]}")
+    conn.commit()
+    return tid
+
+
+def mark_call_done(conn, task_id, done_by):
+    """A person marks an open call task as done."""
+    row = _call_task_row(conn, task_id)
+    if row["status"] != "open":
+        raise ValueError(f"call task {task_id} is already {row['status']}")
+    cur = conn.execute(
+        "UPDATE call_tasks SET status = 'done', done_by = ?, done_at = ? WHERE id = ? AND status = 'open'",
+        (done_by or "", _now(), task_id),
+    )
+    if cur.rowcount != 1:  # someone closed it between the read and the update
+        conn.rollback()
+        raise ValueError(f"call task {task_id} is already done")
+    _log(conn, row["run_id"], done_by, "call-done", f"#{row['id']} {row['deal_id']}")
+    conn.commit()
+
+
+def list_call_tasks(conn, status="open"):
+    """Call tasks newest first. status '' means all."""
+    if status:
+        rows = conn.execute("SELECT * FROM call_tasks WHERE status = ? ORDER BY id DESC", (status,)).fetchall()
+    else:
+        rows = conn.execute("SELECT * FROM call_tasks ORDER BY id DESC").fetchall()
+    return [dict(r) for r in rows]
+
+
+# --- pipeline summary --------------------------------------------------------
+
+def _count(conn, sql, args=()):
+    return conn.execute(sql, args).fetchone()[0]
+
+
+def pipeline_summary(conn, today=None):
+    """Counts and totals for the founder's briefing. today (a date) only moves the 7-day windows."""
+    today = today or date.today()
+    end = today + timedelta(days=7)
+    by_stage = {s: {"count": 0, "loan_amount": 0} for s in STAGES}
+    for stage, n, total in conn.execute(
+            "SELECT stage, COUNT(*), COALESCE(SUM(loan_amount), 0) FROM deals GROUP BY stage"):
+        slot = by_stage.setdefault(stage or "", {"count": 0, "loan_amount": 0})
+        slot["count"] += n
+        slot["loan_amount"] += total
+    settlements = conn.execute(
+        "SELECT id, client, settlement_date FROM deals WHERE settlement_date >= ? AND settlement_date <= ? "
+        "ORDER BY settlement_date, id", (today.isoformat(), end.isoformat())).fetchall()
+    approvals = conn.execute(
+        "SELECT id, client, approval_expires FROM deals WHERE approval_expires >= ? AND approval_expires <= ? "
+        "ORDER BY approval_expires, id", (today.isoformat(), end.isoformat())).fetchall()
+    since = (datetime.now() - timedelta(hours=24)).isoformat(timespec="seconds")
+    activity = {
+        "queued": _count(conn, "SELECT COUNT(*) FROM actions WHERE kind = 'message' AND created_at >= ?", (since,)),
+        "approved": _count(conn, "SELECT COUNT(*) FROM actions WHERE status IN ('approved', 'sent', 'applied') "
+                                 "AND decided_at >= ?", (since,)),
+        "rejected": _count(conn, "SELECT COUNT(*) FROM actions WHERE status = 'rejected' AND decided_at >= ?",
+                           (since,)),
+        "sent": _count(conn, "SELECT COUNT(*) FROM actions WHERE sent_at >= ?", (since,)),
+        "changes_applied": _count(conn, "SELECT COUNT(*) FROM actions WHERE applied_at >= ?", (since,)),
+    }
+    return {
+        "by_stage": by_stage,
+        "settlements_next_7_days": [
+            {"deal_id": r[0], "client": r[1], "settlement_date": r[2]} for r in settlements],
+        "approvals_expiring_next_7_days": [
+            {"deal_id": r[0], "client": r[1], "approval_expires": r[2]} for r in approvals],
+        "activity_last_24h": activity,
+        "open_escalations": _count(conn, "SELECT COUNT(*) FROM escalations WHERE status = 'open'"),
+        "open_call_tasks": _count(conn, "SELECT COUNT(*) FROM call_tasks WHERE status = 'open'"),
+    }
