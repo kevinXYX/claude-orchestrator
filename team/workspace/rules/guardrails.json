@@ -1,0 +1,22 @@
+{
+  "_about": "Hard limits the loan server enforces in code on every queue_message call. Edit and save to change them; the next call uses the new values. If this file is not valid JSON, nothing can be queued until it is fixed. Demo rules modelled on Australian basics (Spam Act 2003: consent, identify the sender, a working opt-out on marketing; no misleading promises about approval or rates). Not legal advice.",
+  "cooldown_days": 3,
+  "sign_off": "Demo Broker",
+  "sms_max_chars": 300,
+  "email_max_words": 120,
+  "banned_phrases": [
+    "guaranteed",
+    "guarantee",
+    "pre-approved",
+    "will be approved",
+    "lowest rate",
+    "risk-free",
+    "no credit check",
+    "ASAP"
+  ],
+  "block_id_numbers": true,
+  "marketing_opt_out": {
+    "email": "unsubscribe",
+    "sms": "STOP"
+  }
+}
