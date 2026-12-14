@@ -178,6 +178,39 @@ fieldset{border:1px solid var(--border);border-radius:8px;padding:8px 10px}legen
 .tltbl td.rej{color:var(--bad)}.tltbl td.app{color:var(--good)}
 .trule{display:flex;gap:10px;align-items:center;flex-wrap:wrap;padding:5px 0;border-top:1px dashed var(--border)}
 .trule .mono{flex:1;min-width:200px}
+.teamview .st-applied{color:var(--good);border-color:var(--good)}.teamview .st-missed,.teamview .st-refused{color:var(--bad);border-color:var(--bad)}.teamview .st-started{color:var(--blue);border-color:var(--blue)}
+.tc-bad{color:var(--bad);border-color:var(--bad)}.tc-warn{color:var(--warn);border-color:var(--warn)}.tc-blue{color:var(--blue);border-color:var(--blue)}.tc-teal{color:var(--teal);border-color:var(--teal)}.tc-purple{color:var(--purple);border-color:var(--purple)}
+.tk-change-proposed{--tk:var(--warn)}.tk-change-applied{--tk:var(--good)}.tk-escalated{--tk:var(--bad)}.tk-call-task{--tk:var(--teal)}.tk-briefing-saved{--tk:var(--purple)}
+.tltbl tr.tk-change-applied td,.tltbl tr.tk-escalated td,.tltbl tr.tk-briefing-saved td{background:color-mix(in srgb,var(--tk) 9%,transparent)}
+.talerts{border:1px solid var(--warn);border-left-width:4px;background:color-mix(in srgb,var(--warn) 9%,var(--panel));border-radius:10px;padding:6px 14px;margin:0 0 12px}
+.talerts.err{border-color:var(--bad)}
+.talerts .ahead{display:flex;gap:10px;align-items:center;font-weight:600;padding:2px 0}
+.talerts .ahead span:first-child{flex:1}
+.talert{display:flex;gap:10px;align-items:center;flex-wrap:wrap;padding:6px 0;border-top:1px dashed var(--border)}
+.talert .atx{flex:1;min-width:260px}
+.talerts .btn,.tsc .btn,.tcard .btn{padding:3px 11px;font-size:13px}
+.tspend{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-top:8px;padding-top:8px;border-top:1px dashed var(--border);font-size:14px}
+.tspend .bar{width:160px;margin:0}
+.tsched{display:grid;grid-template-columns:repeat(auto-fit,minmax(400px,1fr));gap:12px}
+.tsched .card{margin:0}
+.tsc .top{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.tsc .top b{font-size:15px}
+.tsc .top .grow{flex:1}
+.tsc .line{margin-top:4px}
+.tswitch{position:relative;width:40px;height:22px;border-radius:999px;border:1px solid var(--border);background:var(--panel2);cursor:pointer;padding:0;flex:none}
+.tswitch::after{content:"";position:absolute;top:2px;left:2px;width:16px;height:16px;border-radius:50%;background:var(--muted);transition:left .15s}
+.tswitch.on{background:var(--good);border-color:var(--good)}
+.tswitch.on::after{left:20px;background:#fff}
+.tswitch:disabled{opacity:.5;cursor:default}
+.tswitch:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+@media (prefers-reduced-motion:reduce){.tswitch::after{transition:none}}
+.thist{list-style:none;margin:6px 0 0;padding:0;font-size:12.5px}
+.thist li{display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:3px 0;border-top:1px dashed var(--border)}
+.thist .lbl{min-width:30px;color:var(--muted)}
+.thist .when{min-width:118px}
+.tesc{border-left-color:var(--bad)}.tcall{border-left-color:var(--teal)}.tchg{border-left-color:var(--purple)}
+.tbrief{border-left:4px solid var(--purple)}
+.tbbody{background:var(--panel2);border:1px solid var(--border);border-radius:8px;padding:9px 11px;margin-top:8px;max-height:260px;overflow:auto;font-size:14px}
 </style>
 </head>
 <body>
@@ -916,11 +949,21 @@ async function livePause() {
 // ---------------------------------------------------------------- bot team (demo)
 // Everything from /api/team is shown through el()/textContent; nothing from the API goes into innerHTML.
 const T = {open: false, data: null, sig: "", loadErr: "", err: "", info: "", timer: null, loading: false, again: false,
-  busy: new Set(), cardErr: {}, reject: null, confirmReset: false, starting: false, resetting: false};
+  busy: new Set(), cardErr: {}, reject: null, resolve: null, focus: null, confirmReset: false, starting: false, resetting: false};
+// T.busy holds one key per request in flight: an action id (approve/reject) or "esc:3", "call:2", "alert:5", "alert:all", "sched:morning-sweep".
+// T.cardErr uses the same keys, so an error shows on the card that caused it.
 const TEAM_RUNNING = ["planning", "executing", "running", "pausing"];
 const teamRunning = () => TEAM_RUNNING.includes(T.data?.run?.status);
 const usd = v => "US$" + Number(v).toFixed(2);
 const clockOf = s => s ? String(s).replace("T", " ").slice(11, 19) : "";
+const TEAM_JOB_NAMES = {sweep: "Morning sweep", briefing: "Daily briefing"};
+// Readable names for the timeline kinds; a kind that is not here shows as the server wrote it.
+const TL_KINDS = {"change proposed": "Change proposed", "change applied": "Change applied", escalated: "Escalated", "call task": "Call task", "briefing saved": "Briefing saved"};
+const ESC_CHIP = {"failed-check": "tc-bad", guardrail: "tc-bad", "tool-error": "tc-bad", "needs-judgement": "tc-warn"};
+function stamp(s) {  // "Mon, 14 Dec, 09:12" in this PC's time; the demo database stores local time, the scheduler stores UTC
+  const t = new Date(s);
+  return !s || isNaN(t) ? String(s || "") : t.toLocaleString([], {weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit"});
+}
 
 function openTeam() {
   if (T.open) return closeTeam();
@@ -969,11 +1012,34 @@ async function loadTeam(force) {
   T.timer = setTimeout(loadTeam, teamRunning() ? 2000 : 10000);
 }
 
-async function teamStart() {
+async function teamStart(job) {  // job: "sweep" or "briefing"
   if (T.starting) return;
-  T.starting = true; T.startFrom = T.data?.run?.id || null; T.startAt = Date.now(); T.err = ""; T.info = ""; renderTeam();
-  try { await api("/api/run/start", {kind: "team"}); } catch (e) { T.err = e.message; T.starting = false; }  // an error (e.g. already running) is shown inline
+  T.starting = job; T.startFrom = T.data?.run?.id || null; T.startAt = Date.now(); T.err = ""; T.info = ""; renderTeam();
+  try { await api("/api/run/start", {kind: "team", job}); } catch (e) { T.err = e.message; T.starting = false; }  // an error (already running, daily cap) is shown inline
   renderTeam(); loadTeam(true);
+}
+// One press = one request: the key stays busy until the request ends, so a double click, or Enter then a click, sends once.
+// An error is kept on the key (shown on its card). done runs after a success.
+async function teamAct(key, path, body, done) {
+  if (T.busy.has(key)) return;
+  T.err = ""; T.info = ""; T.busy.add(key); delete T.cardErr[key]; renderTeam();
+  try { await api(path, body); if (done) done(); }
+  catch (e) { T.cardErr[key] = e.message; }
+  T.busy.delete(key); renderTeam(); loadTeam(true);
+}
+const teamAlert = id => teamAct("alert:" + id, "/api/team/alerts/ack", {id});  // id: an alert number, or "all"
+const teamCallDone = id => teamAct("call:" + id, "/api/team/calls/done", {id});
+const teamSchedule = (s, enabled) => teamAct("sched:" + s.id, "/api/team/schedule", {id: s.id, enabled});
+const teamFire = s => teamAct("sched:" + s.id, "/api/team/schedule/fire", {id: s.id}, () => { T.info = `Started ${s.name}.`; });
+function teamResolve(id, note) {
+  const key = "esc:" + id;
+  if (T.busy.has(key)) return;
+  note = note.trim();
+  if (!note) {  // the API refuses an empty note too; say so before asking it
+    T.cardErr[key] = "Write a short note on what was done before resolving.";
+    T.focus = ["data-resolve-note", id]; renderTeam(); return;
+  }
+  return teamAct(key, "/api/team/escalations/resolve", {id, note}, () => { if (T.resolve?.id === id) T.resolve = null; });
 }
 async function teamDecide(id, decision, note) {
   if (T.busy.has(id)) return;
@@ -986,7 +1052,7 @@ async function teamReset() {
   T.confirmReset = false; T.resetting = true; T.err = ""; T.info = ""; renderTeam();
   try {
     const r = await api("/api/team/reseed", {});
-    T.reject = null; T.cardErr = {};
+    T.reject = null; T.resolve = null; T.cardErr = {};
     T.info = `Demo data reset${typeof r.deals === "number" ? `: ${r.deals} fictional clients, no messages, empty outbox` : ""}.`;
   } catch (e) { T.err = e.message; }
   T.resetting = false; renderTeam(); loadTeam(true);
@@ -1012,28 +1078,95 @@ function copyBtn(text, label) {
   return b;
 }
 
-function teamStatusCard(run) {
-  if (!run) return el("div", {class: "card"}, el("span", {class: "muted"}, "No team run yet. Press Run morning sweep to start one."));
+function teamSpendLine(spend, cap) {  // "Today: US$0.41 of US$5.00 daily cap"
+  if (typeof spend !== "number" || typeof cap !== "number") return null;
+  const pct = cap > 0 ? Math.min(100, 100 * spend / cap) : 100;
+  return el("div", {class: "tspend"},
+    el("span", {class: pct >= 100 ? "bad" : pct >= 80 ? "warn" : ""}, `Today: ${usd(spend)} of ${usd(cap)} daily cap`),
+    el("div", {class: "bar", title: "Spend of all bot team runs today"}, el("div", {style: `width:${pct.toFixed(1)}%` + (pct >= 100 ? ";background:var(--bad)" : pct >= 80 ? ";background:var(--warn)" : "")})),
+    pct >= 100 ? el("span", {class: "bad small"}, "Daily cap reached: new runs are refused until tomorrow.") : null);
+}
+
+function teamStatusCard(run, job, spend, cap) {
+  const spendLine = teamSpendLine(spend, cap);
+  if (!run) return el("div", {class: "card"}, el("span", {class: "muted"}, "No team run yet. Press Run morning sweep or Run daily briefing to start one."), spendLine);
   const hasBudget = typeof run.budget === "number", running = TEAM_RUNNING.includes(run.status);
   const pct = typeof run.cost === "number" && hasBudget && run.budget > 0 ? Math.min(100, 100 * run.cost / run.budget) : 0;
   const costText = typeof run.cost !== "number" ? (hasBudget ? `Cost not reported yet; budget ${usd(run.budget)}` : "Cost not reported yet")
     : hasBudget ? `${usd(run.cost)} of ${usd(run.budget)} budget` : usd(run.cost);
   return el("div", {class: "card"},
     el("div", {class: "actions"}, statusChip(run.status), running ? el("span", {class: "tdot", title: "Running"}) : null,
+      job ? el("span", {class: "chip"}, TEAM_JOB_NAMES[job] || job) : null,
       el("b", {class: "tcost"}, costText), el("span", {class: "muted small mono", title: "Run id"}, run.id)),
-    el("div", {class: "bar"}, el("div", {style: `width:${pct.toFixed(1)}%` + (pct >= 80 ? ";background:var(--warn)" : "")})));
+    el("div", {class: "bar"}, el("div", {style: `width:${pct.toFixed(1)}%` + (pct >= 80 ? ";background:var(--warn)" : "")})),
+    spendLine);
 }
 
+function alertsStrip(alerts) {
+  if (!alerts.length) return null;
+  const allKey = "alert:all", allBusy = T.busy.has(allKey);
+  return el("div", {class: "talerts" + (alerts.some(a => a.level === "error") ? " err" : ""), role: "region", "aria-label": "Alerts"},
+    el("div", {class: "ahead"}, el("span", {}, `Alerts (${alerts.length})`),
+      alerts.length > 1 ? el("button", {class: "btn", disabled: allBusy || null, onclick: () => teamAlert("all")}, allBusy ? "Dismissing..." : "Dismiss all") : null),
+    T.cardErr[allKey] ? el("div", {class: "bad small", role: "alert"}, T.cardErr[allKey]) : null,
+    alerts.map(a => {
+      const key = "alert:" + a.id, busy = T.busy.has(key);
+      return el("div", {class: "talert"},
+        el("span", {class: "chip " + (a.level === "error" ? "tc-bad" : a.level === "warning" ? "tc-warn" : "tc-blue")}, a.level === "warning" ? "warning" : a.level || "info"),
+        el("span", {class: "atx"}, a.text),
+        el("span", {class: "muted small"}, stamp(a.ts)),
+        el("button", {class: "btn", disabled: busy || allBusy || null, onclick: () => teamAlert(a.id)}, busy ? "Dismissing..." : "Dismiss"),
+        T.cardErr[key] ? el("div", {class: "bad small", role: "alert", style: "flex-basis:100%"}, T.cardErr[key]) : null);
+    }));
+}
+
+function histStatus(status) {  // a history status is a run status, or "missed", "reset", "refused: <why>"
+  const s = String(status || "");
+  if (/^[a-z-]+$/.test(s)) return statusChip(s);
+  const word = s.split(":")[0].replace(/[^a-z-]/gi, "").toLowerCase() || "other";
+  return el("span", {class: "chip st-" + word, title: s}, word);
+}
+function histLine(h) {
+  const why = String(h.status || "").startsWith("refused:") ? String(h.status).slice(8).trim() : "";
+  return [el("span", {class: "when muted", title: h.run_id ? "Run " + h.run_id : null}, stamp(h.at)), el("span", {class: "chip"}, h.trigger || "scheduled"),
+    histStatus(h.status), why || h.note ? el("span", {class: "muted"}, why || h.note) : null];
+}
+function scheduleCard(s, busyRun) {
+  const key = "sched:" + s.id, busy = T.busy.has(key), hist = Array.isArray(s.history) ? s.history : [];
+  const days = String(s.days).replace(/\b[a-z]/g, c => c.toUpperCase());
+  const tz = String(s.tz).split("/").pop().replace(/_/g, " ");
+  return el("div", {class: "card tsc"},
+    el("div", {class: "top"}, el("b", {}, s.name), el("span", {class: "chip"}, TEAM_JOB_NAMES[s.job] || s.job), el("span", {class: "grow"}),
+      el("span", {class: "small " + (s.enabled ? "good" : "muted")}, s.enabled ? "On" : "Off"),
+      el("button", {class: "tswitch" + (s.enabled ? " on" : ""), role: "switch", "aria-checked": s.enabled ? "true" : "false", "aria-label": `${s.name}: ${s.enabled ? "on" : "off"}`,
+        title: s.enabled ? "Switch this schedule off" : "Switch this schedule on (it will not run a time that has already passed)", disabled: busy || null,
+        onclick: () => teamSchedule(s, !s.enabled)}),
+      el("button", {class: "btn", disabled: busy || busyRun || null, title: busyRun ? "A team run is already running" : "Start this job now, outside its schedule", onclick: () => teamFire(s)},
+        busy ? "Working..." : "Fire now")),
+    el("div", {class: "small line"}, el("span", {class: "muted"}, "Runs "), `${days} ${s.time} ${tz} time`),
+    el("div", {class: "small line"}, el("span", {class: "muted"}, s.enabled ? "Next due " : "Off. Would next run "), el("b", {}, s.next_due_label || "-")),
+    hist.length
+      ? [el("ul", {class: "thist"}, hist.slice(0, 3).map((h, i) => el("li", {}, el("span", {class: "lbl"}, i === 0 ? "Last" : ""), histLine(h)))),
+        hist.length > 3 ? det("sched:" + s.id, `${hist.length - 3} more`, el("ul", {class: "thist"}, hist.slice(3).map(h => el("li", {}, el("span", {class: "lbl"}), histLine(h))))) : null]
+      : el("div", {class: "small muted line"}, "Has not run yet."),
+    T.cardErr[key] ? el("div", {class: "bad small line", role: "alert"}, T.cardErr[key]) : null);
+}
+
+const isChange = a => a.kind === "change";
+const changeText = a => `Change ${a.deal_id} ${a.field}: ${a.old_value || "(empty)"} → ${a.new_value || "(empty)"}`;  // e.g. "Change D-105 stage: submitted → conditional-approval"
+const purposeChip = a => a.purpose === "marketing" ? el("span", {class: "chip tc-warn", title: "A marketing message: it has to carry the opt-out text"}, "marketing") : null;
+
 function approvalCard(a) {
-  const busy = T.busy.has(a.id), rejecting = T.reject?.id === a.id;
-  const check = `Drafted by ${a.drafted_by || "unknown"}, checked by ${a.checked_by || "unknown"}` + (a.check_note ? ": " + a.check_note : "");
+  const busy = T.busy.has(a.id), rejecting = T.reject?.id === a.id, change = isChange(a);
+  const check = change ? `Proposed by ${a.drafted_by || "unknown"}. The CRM is only changed after a person approves.`
+    : `Drafted by ${a.drafted_by || "unknown"}, checked by ${a.checked_by || "unknown"}` + (a.check_note ? ": " + a.check_note : "");
   let controls;
   if (rejecting) {
     const note = el("input", {type: "text", maxlength: 300, placeholder: "Reason for rejecting (optional)", "aria-label": "Reason for rejecting (optional)", value: T.reject.note, "data-reject-note": a.id, disabled: busy || null});
     note.addEventListener("input", () => { T.reject.note = note.value; });
     note.addEventListener("keydown", e => {
       if (e.key === "Enter") teamDecide(a.id, "reject", note.value.trim());
-      else if (e.key === "Escape") { e.stopPropagation(); T.reject = null; renderTeam(); }
+      else if (e.key === "Escape") { e.stopPropagation(); if (!T.busy.has(a.id)) { T.reject = null; renderTeam(); } }
     });
     controls = el("div", {class: "trow"}, note,
       el("button", {class: "btn danger", disabled: busy || null, onclick: () => teamDecide(a.id, "reject", note.value.trim())}, "Confirm reject"),
@@ -1041,41 +1174,91 @@ function approvalCard(a) {
   } else {
     controls = el("div", {class: "trow"},
       el("button", {class: "btn primary", disabled: busy || null, onclick: () => teamDecide(a.id, "approve", "")}, "Approve"),
-      el("button", {class: "btn danger", disabled: busy || null, onclick: () => { T.reject = {id: a.id, note: ""}; renderTeam(); }}, "Reject"),
+      el("button", {class: "btn danger", disabled: busy || null, onclick: () => { T.reject = {id: a.id, note: ""}; T.focus = ["data-reject-note", a.id]; renderTeam(); }}, "Reject"),
       busy ? el("span", {class: "muted small"}, "Saving...") : null);
   }
-  return el("div", {class: "card tcard"},
+  return el("div", {class: "card tcard" + (change ? " tchg" : "")},
     el("div", {class: "ctitle"}, el("b", {}, a.deal_id + (a.client ? " " + a.client : "")), statusChip("pending"),
-      el("span", {class: "chip"}, a.channel), el("span", {class: "muted small"}, "#" + a.id)),
-    el("div", {class: "small"}, el("span", {class: "muted"}, "To "), el("span", {class: "mono"}, a.recipient)),
-    a.subject ? el("div", {class: "tsubj"}, a.subject) : null,
-    el("div", {class: "pre tmsg"}, a.body),
+      el("span", {class: "chip"}, change ? "CRM change" : a.channel), purposeChip(a), el("span", {class: "muted small"}, "#" + a.id)),
+    change ? null : el("div", {class: "small"}, el("span", {class: "muted"}, "To "), el("span", {class: "mono"}, a.recipient)),
+    change || a.subject ? el("div", {class: "tsubj"}, change ? changeText(a) : a.subject) : null,
+    el("div", {class: "pre tmsg"}, change ? [el("span", {class: "muted"}, "Reason: "), a.body] : a.body),
     el("div", {class: "small muted"}, check),
     controls,
     T.cardErr[a.id] ? el("div", {class: "bad small", role: "alert"}, T.cardErr[a.id]) : null);
 }
 
 function decidedRow(a) {
+  const change = isChange(a);
   const by = a.decided_by ? `${a.status === "rejected" ? "Rejected" : "Approved"} by ${a.decided_by}` : "";
-  const when = clockOf(a.sent_at || a.decided_at);
+  const when = clockOf(a.applied_at || a.sent_at || a.decided_at);
   return el("div", {class: "tdone"}, det("team:" + a.id,
-    el("span", {class: "tsum"}, statusChip(a.status), " ", el("b", {}, `#${a.id} ${a.deal_id}`), " ", a.subject || a.recipient),
-    el("div", {class: "small"}, el("span", {class: "muted"}, `${a.channel} to `), el("span", {class: "mono"}, a.recipient)),
-    el("div", {class: "pre tmsg"}, a.body),
-    el("div", {class: "small muted"}, `Drafted by ${a.drafted_by || "unknown"}, checked by ${a.checked_by || "unknown"}` + (a.check_note ? ": " + a.check_note : "")),
-    el("div", {class: "small muted"}, [by, when ? "at " + when : "", a.decision_note ? "note: " + a.decision_note : "", a.status === "sent" ? "written to the outbox folder" : ""].filter(Boolean).join(" | "))));
+    el("span", {class: "tsum"}, statusChip(a.status), " ", el("b", {}, `#${a.id} ${a.deal_id}`), " ", purposeChip(a), change ? changeText(a) : a.subject || a.recipient),
+    change ? null : el("div", {class: "small"}, el("span", {class: "muted"}, `${a.channel} to `), el("span", {class: "mono"}, a.recipient)),
+    el("div", {class: "pre tmsg"}, change ? [el("span", {class: "muted"}, "Reason: "), a.body] : a.body),
+    el("div", {class: "small muted"}, change ? `Proposed by ${a.drafted_by || "unknown"}`
+      : `Drafted by ${a.drafted_by || "unknown"}, checked by ${a.checked_by || "unknown"}` + (a.check_note ? ": " + a.check_note : "")),
+    el("div", {class: "small muted"}, [by, when ? "at " + when : "", a.decision_note ? "note: " + a.decision_note : "", a.status === "sent" ? "written to the outbox folder" : "",
+      a.status === "applied" ? "applied to the CRM" : ""].filter(Boolean).join(" | "))));
+}
+
+function escalationCard(e) {
+  const key = "esc:" + e.id, busy = T.busy.has(key), resolving = T.resolve?.id === e.id;
+  let controls;
+  if (resolving) {
+    const note = el("input", {type: "text", maxlength: 500, placeholder: "What was done? (required)", "aria-label": "What was done (required)", value: T.resolve.note, "data-resolve-note": e.id, disabled: busy || null});
+    note.addEventListener("input", () => { T.resolve.note = note.value; });
+    note.addEventListener("keydown", ev => {
+      if (ev.key === "Enter") teamResolve(e.id, note.value);
+      else if (ev.key === "Escape") { ev.stopPropagation(); if (!T.busy.has(key)) { T.resolve = null; delete T.cardErr[key]; renderTeam(); } }
+    });
+    controls = el("div", {class: "trow"}, note,
+      el("button", {class: "btn primary", disabled: busy || null, onclick: () => teamResolve(e.id, note.value)}, busy ? "Saving..." : "Confirm resolve"),
+      el("button", {class: "btn", disabled: busy || null, onclick: () => { T.resolve = null; delete T.cardErr[key]; renderTeam(); }}, "Cancel"));
+  } else {
+    controls = el("div", {class: "trow"},
+      el("button", {class: "btn primary", disabled: busy || null, onclick: () => { T.resolve = {id: e.id, note: ""}; T.focus = ["data-resolve-note", e.id]; delete T.cardErr[key]; renderTeam(); }}, "Resolve"));
+  }
+  return el("div", {class: "card tcard tesc"},
+    el("div", {class: "ctitle"}, el("span", {class: "chip " + (ESC_CHIP[e.kind] || "")}, String(e.kind || "other").replace(/-/g, " ")),
+      el("b", {}, e.deal_id ? e.deal_id + (e.client ? " " + e.client : "") : "Whole run"), el("span", {class: "muted small"}, "#" + e.id)),
+    el("div", {class: "pre tmsg"}, e.reason),
+    el("div", {class: "small muted"}, `Raised by ${e.raised_by || "a bot"}` + (e.created_at ? " at " + stamp(e.created_at) : "") + ". A bot can't close this; a person has to."),
+    controls,
+    T.cardErr[key] ? el("div", {class: "bad small", role: "alert"}, T.cardErr[key]) : null);
+}
+
+function callCard(c) {
+  const key = "call:" + c.id, busy = T.busy.has(key);
+  return el("div", {class: "card tcard tcall"},
+    el("div", {class: "ctitle"}, el("span", {class: "chip " + (c.priority === "high" ? "tc-bad" : "")}, c.priority || "normal"),
+      el("b", {}, c.deal_id + (c.client ? " " + c.client : "")), el("span", {class: "muted small"}, "#" + c.id)),
+    el("div", {class: "small"}, el("span", {class: "muted"}, "Why call: "), c.reason),
+    c.talking_points ? el("div", {class: "pre tmsg"}, el("div", {class: "small muted"}, "Talking points"), c.talking_points) : null,
+    el("div", {class: "trow"},
+      el("button", {class: "btn primary", disabled: busy || null, onclick: () => teamCallDone(c.id)}, busy ? "Saving..." : "Done"),
+      c.created_at ? el("span", {class: "small muted"}, "Added " + stamp(c.created_at)) : null),
+    T.cardErr[key] ? el("div", {class: "bad small", role: "alert"}, T.cardErr[key]) : null);
+}
+
+function briefingCard(b) {
+  if (!b) return el("div", {class: "card"}, el("span", {class: "muted"}, "No briefing yet. Press Run daily briefing to write one."));
+  return el("div", {class: "card tbrief"},
+    el("div", {class: "ctitle"}, el("b", {}, b.title), el("span", {class: "muted small"}, stamp(b.created_at))),
+    el("div", {class: "pre tbbody"}, b.body));
 }
 
 function timelineTable(items) {
   if (!items.length) return el("p", {class: "empty"}, "Nothing yet. The handoffs between the bots and every approval appear here as they happen.");
   const rows = items.map(it => {
-    const kind = /^[a-z]+$/.test(it.kind || "") ? it.kind : "other";
+    const raw = /^[a-z]+( [a-z]+)*$/.test(it.kind || "") ? it.kind : "other";  // "handoff", or two words such as "change proposed"
+    const kind = raw.replace(/ /g, "-");  // the CSS class
     const text = String(it.text || "");
     return el("tr", {class: "tk tk-" + kind},
       el("td", {class: "mono"}, it.elapsed || "-"),
       el("td", {class: "mono"}, it.clock || "-"),
       el("td", {class: "tw"}, el("b", {}, it.who || ""), it.to ? [" → ", el("b", {}, it.to)] : null),
-      el("td", {}, el("span", {class: "chip tk tk-" + kind}, kind)),
+      el("td", {}, el("span", {class: "chip tk tk-" + kind}, TL_KINDS[raw] || raw)),
       el("td", {class: "tx" + (kind === "decision" ? (/^Rejected/.test(text) ? " rej" : /^Approved/.test(text) ? " app" : "") : "")}, text));
   });
   return el("div", {class: "tblwrap tscroll", id: "tscroll"}, el("table", {class: "tltbl"},
@@ -1088,21 +1271,33 @@ function renderTeam() {
   if (!root) return;
   const running = teamRunning();
   const pending = d ? d.actions.filter(a => a.status === "pending").sort((x, y) => x.id - y.id) : [];
-  if (d) {  // a card that is gone (decided somewhere else) can't show its error or reject box any more: say it at the top instead
-    for (const id of Object.keys(T.cardErr)) if (!pending.some(a => String(a.id) === id)) { T.err = T.cardErr[id]; delete T.cardErr[id]; }
+  const escs = d?.escalations || [], calls = d?.call_tasks || [], alerts = d?.alerts || [], scheds = d?.schedules || [];
+  if (d) {  // a card that is gone (decided somewhere else) can't show its error or input box any more: say it at the top instead
+    const there = key => {
+      const i = key.indexOf(":"), kind = key.slice(0, i), id = key.slice(i + 1);
+      if (i < 0) return pending.some(a => String(a.id) === key);
+      if (kind === "esc") return escs.some(e => String(e.id) === id);
+      if (kind === "call") return calls.some(c => String(c.id) === id);
+      if (kind === "alert") return id === "all" ? alerts.length > 1 : alerts.some(a => String(a.id) === id);
+      return kind === "sched" && scheds.some(s => s.id === id);
+    };
+    for (const key of Object.keys(T.cardErr)) if (!there(key)) { T.err = T.cardErr[key]; delete T.cardErr[key]; }
     if (T.reject && !pending.some(a => a.id === T.reject.id)) T.reject = null;
+    if (T.resolve && !escs.some(e => e.id === T.resolve.id)) T.resolve = null;
   }
   const tl = $("tscroll"), prevTop = tl ? tl.scrollTop : 0;
   const follow = !tl || tl.scrollHeight - tl.scrollTop - tl.clientHeight < 40;  // at the bottom: keep following the newest row
-  const typing = document.activeElement?.dataset?.rejectNote;
+  const ae = document.activeElement?.dataset;  // a note being typed keeps its focus (and caret) through the redraw
+  const typing = ae?.rejectNote ? ["data-reject-note", ae.rejectNote] : ae?.resolveNote ? ["data-resolve-note", ae.resolveNote] : null;
+  const startBtn = (job, label, primary) => el("button", {class: "btn" + (primary ? " primary" : ""), disabled: T.starting || running || !d || null,
+    title: running ? "A team run is already running" : null, onclick: () => teamStart(job)}, T.starting === job ? "Starting..." : label);
   const header = el("div", {class: "phead"},
     el("div", {}, el("h2", {}, "Bot team"),
-      el("div", {class: "muted small"}, "A Head of Staff and specialist bots run a morning pipeline sweep. A person approves every message before it can be sent.")),
+      el("div", {class: "muted small"}, "A Head of Staff and specialist bots run the morning pipeline sweep and the founder's daily briefing. A person approves every message and every CRM change before it happens.")),
     el("div", {class: "actions"},
-      el("button", {class: "btn primary", disabled: T.starting || running || !d || null, title: running ? "A team run is already running" : null, onclick: teamStart},
-        T.starting ? "Starting..." : "Run morning sweep"),
+      startBtn("sweep", "Run morning sweep", true), startBtn("briefing", "Run daily briefing", false),
       T.confirmReset
-        ? el("span", {class: "actions"}, el("span", {class: "small"}, "Reset all demo data and delete the demo messages?"),
+        ? el("span", {class: "actions"}, el("span", {class: "small"}, "Reset all demo data, messages, escalations, calls and briefings?"),
           el("button", {class: "btn danger", onclick: teamReset}, "Yes, reset"), el("button", {class: "btn", onclick: () => { T.confirmReset = false; renderTeam(); }}, "Cancel"))
         : el("button", {class: "btn", disabled: T.resetting || running || !d || null, title: running ? "Wait for the run to finish before resetting" : null,
           onclick: () => { T.confirmReset = true; renderTeam(); }}, T.resetting ? "Resetting..." : "Reset demo data")));
@@ -1112,22 +1307,33 @@ function renderTeam() {
   const body = [];
   if (d) {
     const decided = d.actions.filter(a => a.status !== "pending");
-    body.push(el("div", {class: "tgrid"},
-      el("div", {},
-        section(`Approvals (${pending.length} waiting)`, pending.length ? pending.map(approvalCard)
-          : el("p", {class: "empty"}, running ? "Nothing waiting yet. Drafts appear here once they pass the compliance check." : "Nothing waiting for approval.")),
-        section(`Decided and sent (${decided.length})`, decided.length ? decided.map(decidedRow) : el("p", {class: "empty"}, "None yet."))),
-      el("div", {}, section("Timeline", timelineTable(d.timeline)))),
-      section("Rule files: edit one and the next run uses it", d.rules.map(p => el("div", {class: "trule"}, el("span", {class: "mono"}, p), copyBtn(p))),
+    body.push(
+      scheds.length ? section("Schedules", el("div", {class: "tsched"}, scheds.map(s => scheduleCard(s, running)))) : null,
+      el("div", {class: "tgrid"},
+        el("div", {},
+          section(`Approvals (${pending.length} waiting)`, pending.length ? pending.map(approvalCard)
+            : el("p", {class: "empty"}, running ? "Nothing waiting yet. Drafts and CRM change proposals appear here once they pass the checks." : "Nothing waiting for approval.")),
+          section(`Needs a person (${escs.length})`, escs.length ? escs.map(escalationCard)
+            : el("p", {class: "empty"}, "Nothing. When a bot hits an error or a check fails twice, it stops and asks here.")),
+          section(`Call list (${calls.length})`, calls.length ? calls.map(callCard)
+            : el("p", {class: "empty"}, "No calls to make. A rejected message with a call request lands here.")),
+          section(`Decided and sent (${decided.length})`, decided.length ? decided.map(decidedRow) : el("p", {class: "empty"}, "None yet."))),
+        el("div", {},
+          section("Founder's briefing", briefingCard(d.briefing)),
+          section("Timeline", timelineTable(d.timeline)))),
+      section("Rule files: edit one and the next run uses it", det("team:rules", `${d.rules.length} files`,
+        d.rules.map(p => el("div", {class: "trule"}, el("span", {class: "mono"}, p), copyBtn(p)))),
         d.outbox ? el("div", {class: "trule"}, el("span", {class: "small muted"}, "Outbox folder"), el("span", {class: "mono"}, d.outbox), copyBtn(d.outbox)) : null));
   }
   fill(root, [header, el("div", {class: "tbanner"}, "Demo data: fictional clients. Nothing leaves this PC; sent messages go to a local outbox folder."),
-    msgs, d ? teamStatusCard(d.run) : el("p", {class: "muted"}, T.loadErr ? "" : "Loading..."), body]);
+    msgs, d ? alertsStrip(alerts) : null, d ? teamStatusCard(d.run, d.job, d.spend_today, d.daily_budget) : el("p", {class: "muted"}, T.loadErr ? "" : "Loading..."), body]);
   const tl2 = $("tscroll");
   if (tl2) tl2.scrollTop = follow ? tl2.scrollHeight : prevTop;
-  if (typing) {
-    const inp = root.querySelector(`input[data-reject-note="${CSS.escape(String(typing))}"]`);
-    if (inp) { inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length); }
+  const want = T.focus || typing;  // T.focus: a note box that was just opened
+  T.focus = null;
+  if (want) {
+    const inp = root.querySelector(`input[${want[0]}="${CSS.escape(String(want[1]))}"]`);
+    if (inp && !inp.disabled) { inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length); }
   }
 }
 
