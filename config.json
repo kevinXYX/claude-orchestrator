@@ -18,6 +18,18 @@
   "team": {
     "head_model": "sonnet",
     "budget_usd": 2.0,
-    "approver_name": "Dashboard user"
+    "approver_name": "Dashboard user",
+    "daily_budget_usd": 5.0,
+    "grace_minutes": 15,
+    "catchup_hours": 6,
+    "retry_delay_seconds": 120,
+    "max_attempts": 2,
+    "scheduler": true,
+    "schedules": [
+      {"id": "daily-briefing", "name": "Founder's daily briefing", "job": "briefing", "days": "mon-fri", "time": "07:45",
+       "tz": "Australia/Brisbane", "enabled": false},
+      {"id": "morning-sweep", "name": "Morning pipeline sweep", "job": "sweep", "days": "mon-fri", "time": "08:30",
+       "tz": "Australia/Brisbane", "enabled": false}
+    ]
   }
 }

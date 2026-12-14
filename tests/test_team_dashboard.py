@@ -17,15 +17,16 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, REPO)
 import cco  # noqa: E402
 import ui_server  # noqa: E402
-from team import loan_crm  # noqa: E402
+from team import loan_crm, tool_names  # noqa: E402
 
-SID = "8706ada0-1f34-4ade-b9fa-57a4d1d6f6a2"
+SID ="8706ada0-1f34-4ade-b9fa-57a4d1d6f6a2"
 RUN = "abcdef123456"
 RUN2 = "abcdef123457"
 RUN3 = "abcdef123458"
 ALLOWED = ["mcp__loan__list_deals", "mcp__loan__get_deal", "mcp__loan__add_note", "mcp__loan__queue_message",
            "mcp__loan__wait_for_decision", "mcp__loan__send_message", "mcp__loan__list_actions", "mcp__loan__get_rules",
-           "Agent", "Task", "Skill"]
+           "mcp__loan__escalate", "mcp__loan__propose_change", "mcp__loan__apply_change", "mcp__loan__pipeline_summary",
+           "mcp__loan__save_briefing", "mcp__loan__save_call_task", "Agent", "Task", "Skill"]
 DISALLOWED = ["Bash", "Write", "Edit", "NotebookEdit", "WebFetch", "WebSearch", "Read", "Glob", "Grep", "PowerShell",
               "mcp__claude-in-chrome"]
 
@@ -78,7 +79,7 @@ class TeamBase(unittest.TestCase):
     def queue(self, run_id, deal="D-101", email="alex.rivers@example.com"):
         conn = loan_crm.connect(self.db)
         try:
-            return loan_crm.queue_message(conn, run_id, deal, "email", email, "Documents needed", "Hi, please send the payslips.",
+            return loan_crm.queue_message(conn, run_id, deal, "email", email, "Documents needed", "Hi, please send the payslips. Demo Broker",
                                           "followup-writer", "compliance-checker", "ok")
         finally:
             conn.close()
@@ -146,6 +147,11 @@ class BuildCmdTest(TeamBase):
         self.assertNotIn("--effort", cmd)
         self.assertNotIn("--add-dir", cmd)
         self.assertNotIn("--resume", cmd)
+
+    def test_allowed_tools_come_from_the_shared_tool_names(self):
+        cmd = ui_server.build_cmd(self.team_meta(), "go")
+        self.assertEqual(cmd[cmd.index("--allowedTools") + 1].split(","),
+                         [f"mcp__loan__{t}" for t in tool_names.TOOLS] + ["Agent", "Task", "Skill"])
 
     def test_team_session_has_no_browser_shell_or_file_tools(self):
         cmd = ui_server.build_cmd(self.team_meta(), "go")
@@ -241,7 +247,8 @@ class StartTeamRunTest(TeamBase):
         self.assertEqual((meta["mode"], meta["phase"], meta["status"], meta["kind"]), ("full", "execute", "executing", "team"))
         self.assertEqual(meta["task"], "Run the morning pipeline sweep.")
         self.assertEqual(meta["permission_mode"], "default")
-        self.assertEqual(meta["team"], {"budget_usd": 2.0, "db": self.db, "head_model": "sonnet"})
+        self.assertEqual(meta["team"], {"budget_usd": 2.0, "db": self.db, "head_model": "sonnet", "job": "sweep",
+                                        "trigger": "manual"})
         self.assertEqual(self.stored(meta["id"]), meta)
         self.launch.assert_called_once()
         self.assertEqual(self.launch.call_args[0][1], "Run the morning pipeline sweep.")
@@ -352,6 +359,35 @@ class StartTeamRunTest(TeamBase):
         cmd = ui_server.build_cmd(meta, meta["task"])
         self.assertEqual(cmd[cmd.index("--mcp-config") + 1], os.path.join(ui_server.RUNS, meta["id"], "mcp.json"))
 
+    def test_the_briefing_job(self):
+        meta = ui_server.start_run({"kind": "team", "job": "briefing"})
+        self.assertEqual(meta["task"], "Run the daily briefing.")
+        self.assertEqual((meta["team"]["job"], meta["team"]["trigger"]), ("briefing", "manual"))
+        self.assertNotIn("schedule_id", meta["team"])
+        self.assertEqual(self.launch.call_args[0][1], "Run the daily briefing.")
+        self.assertEqual(self.stored(meta["id"]), meta)
+
+    def test_an_unknown_job_is_refused_before_anything_is_created(self):
+        for bad in ("payroll", 5, ["sweep"]):
+            with self.assertRaisesRegex(ValueError, "job", msg=repr(bad)):
+                ui_server.start_run({"kind": "team", "job": bad})
+        self.assertEqual(os.listdir(ui_server.RUNS), [])
+        self.assertFalse(os.path.exists(self.db))
+        self.launch.assert_not_called()
+
+    def test_scheduler_starts_are_marked(self):
+        meta = ui_server.start_team_run({"job": "sweep"}, trigger="catch-up", schedule_id="morning-sweep")
+        self.assertEqual({k: meta["team"][k] for k in ("job", "trigger", "schedule_id")},
+                         {"job": "sweep", "trigger": "catch-up", "schedule_id": "morning-sweep"})
+        self.assertEqual(meta["task"], "Run the morning pipeline sweep.")
+        with self.assertRaisesRegex(ValueError, "trigger"):
+            ui_server.start_team_run({}, trigger="whenever")
+
+    def test_a_request_cannot_claim_to_be_scheduled(self):
+        meta = ui_server.start_run({"kind": "team", "trigger": "scheduled", "schedule_id": "morning-sweep"})
+        self.assertEqual(meta["team"]["trigger"], "manual")
+        self.assertNotIn("schedule_id", meta["team"])
+
     def test_other_runs_have_no_kind(self):
         with tempfile.TemporaryDirectory(dir=os.path.expanduser("~")) as project:
             meta = ui_server.start_run({"project_path": project, "task": "Do it", "commit_steps": False})
@@ -409,6 +445,13 @@ class TeamRelaunchTest(TeamBase):
         self.launch.assert_called_once()
         self.assertIn("pipeline sweep", self.launch.call_args.args[1])
         self.assertEqual(self.launch.call_args.kwargs["resume"], SID)
+
+    def test_continue_on_a_briefing_run_continues_the_briefing(self):
+        self.finished(team={"budget_usd": 2.0, "db": self.db, "job": "briefing"})
+        ui_server.resume({"run_id": RUN})
+        prompt = self.launch.call_args.args[1]
+        self.assertIn("daily briefing", prompt)
+        self.assertNotIn("sweep", prompt)
 
     def test_unpausing_a_live_team_run_is_not_blocked_by_itself(self):
         self.make_run(RUN, status="pausing", session_id=SID, status_before_pause="executing")
@@ -488,6 +531,37 @@ class PumpStampTest(TeamBase):
         data = self.run_pump([deep, b'{"type":"system"}\n'])
         self.assertEqual(data.splitlines(keepends=True)[0], deep)
         self.assertIn("_ts", json.loads(data.splitlines()[1]))
+
+    def test_a_run_leaves_procs_only_after_its_final_status_is_saved(self):
+        self.make_run(RUN, status="executing", kind=None)
+        proc = FakeProc([b'{"type":"result","subtype":"success","total_cost_usd":0.1,"num_turns":1,"duration_ms":1000}\n'])
+        ui_server.PROCS[RUN] = proc
+        seen, real = [], ui_server.save_meta
+
+        def spy(meta):
+            real(meta)
+            seen.append((meta.get("status"), RUN in ui_server.PROCS))
+        with patch.object(ui_server, "save_meta", spy), patch.object(ui_server, "notify_run") as told:
+            ui_server.pump(RUN, proc, Sink(), io.BytesIO())
+        self.assertEqual(seen[-1], ("done", True))  # never "executing" on disk with no process: no false "interrupted"
+        self.assertNotIn(RUN, ui_server.PROCS)
+        self.assertEqual(ui_server.load_meta(RUN)["status"], "done")
+        told.assert_called_once()
+
+    def test_procs_is_cleared_even_if_the_final_save_fails(self):
+        self.make_run(RUN, status="executing", kind=None)
+        proc = FakeProc([])
+        ui_server.PROCS[RUN] = proc
+        real = ui_server.save_meta
+
+        def failing(meta):
+            if meta.get("status") == "done":
+                raise OSError("disk full")
+            real(meta)
+        with patch.object(ui_server, "save_meta", failing), patch.object(ui_server, "notify_run"):
+            with self.assertRaises(OSError):
+                ui_server.pump(RUN, proc, Sink(), io.BytesIO())
+        self.assertNotIn(RUN, ui_server.PROCS)
 
     def test_stamp_keeps_a_line_ending(self):
         out = ui_server.stamp(b'{"a": 1}\r\n')
@@ -677,6 +751,56 @@ class TimelineTest(TeamBase):
         with self.assertRaises(KeyError):
             ui_server.team_timeline("0123456789ab")
 
+    def test_crm_changes_escalations_call_tasks_and_briefings(self):
+        events = [
+            at(assistant(tool_use("p1", "mcp__loan__propose_change", deal_id="D-105", field="stage",
+                                  new_value="conditional-approval", reason="Lender C emailed an approval")), 1.0),
+            at(assistant(tool_use("a1", "mcp__loan__apply_change", action_id=5)), 2.0),
+            at(assistant(tool_use("e1", "mcp__loan__escalate", deal_id="D-104", kind="failed-check",
+                                  reason="Failed the check twice")), 3.0),
+            at(assistant(tool_use("e2", "mcp__loan__escalate", deal_id="", kind="tool-error", reason="R" * 400)), 3.5),
+            at(assistant(tool_use("c1", "mcp__loan__save_call_task", deal_id="D-106", reason="Asked for a call",
+                                  talking_points="x", priority="high")), 4.0),
+            at(assistant(tool_use("b1", "mcp__loan__save_briefing", title="Monday briefing", body="B" * 900)), 5.0)]
+        self.make_run(RUN, events=events)
+        items = ui_server.team_timeline(RUN)
+        self.assertEqual([(i["kind"], i["who"], i["to"], i["text"]) for i in items], [
+            ("change proposed", "Head of Staff", "approval queue",
+             "D-105 stage -> conditional-approval: Lender C emailed an approval"),
+            ("change applied", "Head of Staff", "CRM", "Applied change #5"),
+            ("escalated", "Head of Staff", "a person", "D-104 (failed-check): Failed the check twice"),
+            ("escalated", "Head of Staff", "a person", "whole run (tool-error): " + "R" * 300),
+            ("call task", "Head of Staff", "call list", "D-106 (high): Asked for a call"),
+            ("briefing saved", "Head of Staff", "founder", "Monday briefing")])
+        for item in items:
+            self.assertEqual(set(item), {"ts", "clock", "elapsed", "kind", "who", "to", "text"})
+
+    def test_a_change_decision_names_the_field_and_value(self):
+        self.seed()
+        with contextlib.closing(loan_crm.connect(self.db)) as conn:
+            c1 = loan_crm.propose_change(conn, RUN, "D-105", "stage", "conditional-approval", "Lender C emailed", "hos")
+            c2 = loan_crm.propose_change(conn, RUN, "D-103", "settlement_date", "2099-01-30", "Client asked", "hos")
+            loan_crm.decide(conn, c1, "approve", "Approver")
+            loan_crm.decide(conn, c2, "reject", "Approver", "Wrong date")
+        self.make_run(RUN, events=[])
+        texts = [i["text"] for i in ui_server.team_timeline(RUN) if i["kind"] == "decision"]
+        self.assertEqual(texts, [f"Approved change #{c1} (D-105 stage -> conditional-approval)",
+                                 f"Rejected change #{c2} (D-103 settlement_date -> 2099-01-30): Wrong date"])
+
+    def test_task_returns_show_the_tokens_used(self):
+        def back(tid, text, **usage):
+            return at({**tool_result(tid, text), **usage}, 9.0)
+        events = [at(assistant(tool_use(t, "Task", subagent_type="pipeline-checker", description="d", prompt="p")), 1.0)
+                  for t in ("t1", "t2", "t3", "t4")]
+        events += [back("t1", "Done", toolUseResult={"totalTokens": 12345}),
+                   back("t2", "Also done", tool_use_result={"totalTokens": 99, "outputFile": "x"}),
+                   back("t3", "No usage", toolUseResult={"outputFile": "x"}),
+                   back("t4", "Odd usage", toolUseResult={"totalTokens": "lots"})]
+        self.make_run(RUN, events=events)
+        returns = [i for i in ui_server.team_timeline(RUN, detail=True) if i["kind"] == "return"]
+        self.assertEqual([i["text"] for i in returns], ["Done (12345 tokens)", "Also done (99 tokens)", "No usage", "Odd usage"])
+        self.assertEqual(returns[0]["full"], "Done")  # the trace export keeps the report as the bot wrote it
+
 
 class TeamApiTest(TeamBase):
     def test_state_defaults_to_the_newest_team_run(self):
@@ -697,12 +821,111 @@ class TeamApiTest(TeamBase):
         self.assertEqual(state["run"], {"id": RUN2, "status": "done", "cost": 0.42, "budget": 2.0})
         self.assertEqual([a["id"] for a in state["actions"]], [a3, a2, a1])  # this run's, plus pending ones of any run
         self.assertEqual(state["timeline"], ui_server.team_timeline(RUN2))
-        self.assertEqual(len(state["rules"]), 6)
+        self.assertEqual(state["job"], "sweep")  # runs from before jobs existed were sweeps
+        self.assertEqual(state["rules"], self.expected_rules())
         for p in state["rules"]:
             self.assertTrue(os.path.isabs(p) and os.path.isfile(p), p)
-        self.assertEqual([os.path.basename(p) for p in state["rules"]],
-                         ["SKILL.md", "pipeline-checker.md", "followup-writer.md", "compliance-checker.md", "sweep-rules.md",
-                          "message-rules.md"])
+        names = [os.path.basename(p) for p in state["rules"]]
+        for name in ("pipeline-checker.md", "followup-writer.md", "compliance-checker.md", "briefing-writer.md",
+                     "call-list-writer.md", "sweep-rules.md", "message-rules.md", "briefing-rules.md"):
+            self.assertIn(name, names)
+        self.assertEqual((names[0], names[-1]), ("SKILL.md", "guardrails.json"))
+
+    def expected_rules(self, ws=None):
+        ws = os.path.abspath(ws or os.path.join(cco.REPO, "team", "workspace"))
+        listed = lambda *parts: sorted(os.path.join(ws, *parts[:-1], n) for n in os.listdir(os.path.join(ws, *parts[:-1]))
+                                       if n.endswith(parts[-1]))
+        return ([os.path.join(ws, ".claude", "skills", "head-of-staff", "SKILL.md")] + listed(".claude", "agents", ".md")
+                + listed("rules", ".md") + [os.path.join(ws, "rules", "guardrails.json")])
+
+    def test_rules_list_whatever_the_workspace_has_sorted(self):
+        ws = os.path.join(self.root.name, "ws")
+        for rel in (".claude/skills/head-of-staff/SKILL.md", ".claude/agents/zeta.md", ".claude/agents/alpha.md",
+                    ".claude/agents/notes.txt", "rules/b-rules.md", "rules/a-rules.md", "rules/guardrails.json"):
+            os.makedirs(os.path.dirname(os.path.join(ws, rel)), exist_ok=True)
+            open(os.path.join(ws, rel), "w").close()
+        self.config = {"team": {"workspace": ws}}
+        rel = [os.path.relpath(p, ws).replace(os.sep, "/") for p in ui_server.team_state()["rules"]]
+        self.assertEqual(rel, [".claude/skills/head-of-staff/SKILL.md", ".claude/agents/alpha.md", ".claude/agents/zeta.md",
+                               "rules/a-rules.md", "rules/b-rules.md", "rules/guardrails.json"])
+        os.remove(os.path.join(ws, "rules", "guardrails.json"))
+        self.assertNotIn("rules/guardrails.json", [os.path.relpath(p, ws).replace(os.sep, "/")
+                                                   for p in ui_server.team_state()["rules"]])
+        self.config = {"team": {"workspace": os.path.join(self.root.name, "missing")}}
+        self.assertEqual(ui_server.team_state()["rules"], [])
+
+    def test_actions_carry_their_kind_and_the_change_fields(self):
+        self.seed()
+        self.make_run(RUN)
+        aid = self.queue(RUN)
+        with contextlib.closing(loan_crm.connect(self.db)) as conn:
+            cid = loan_crm.propose_change(conn, RUN, "D-105", "stage", "conditional-approval", "Lender C emailed", "hos")
+        actions = {a["id"]: a for a in ui_server.team_state()["actions"]}
+        keys = ("kind", "purpose", "field", "old_value", "new_value", "applied_at")
+        self.assertEqual({k: actions[aid][k] for k in keys[:2]}, {"kind": "message", "purpose": "service"})
+        change = actions[cid]
+        self.assertEqual({k: change[k] for k in keys if k != "purpose"},
+                         {"kind": "change", "field": "stage", "old_value": "submitted",
+                          "new_value": "conditional-approval", "applied_at": None})
+        self.assertEqual(change["client"], "Grace Liu")
+
+    def test_state_lists_open_escalations_call_tasks_and_the_latest_briefing(self):
+        self.seed()
+        self.make_run(RUN, team={"budget_usd": 2.0, "db": self.db, "job": "briefing"})
+        with contextlib.closing(loan_crm.connect(self.db)) as conn:
+            e1 = loan_crm.escalate(conn, RUN, "D-104", "compliance-checker", "failed-check", "Failed the check twice")
+            e2 = loan_crm.escalate(conn, RUN, "", "head-of-staff", "tool-error", "The CRM tool failed twice")
+            e3 = loan_crm.escalate(conn, RUN, "D-101", "head-of-staff", "other", "Resolved already")
+            loan_crm.resolve_escalation(conn, e3, "Someone", "done")
+            c1 = loan_crm.save_call_task(conn, RUN, "D-106", "Asked for a call", "Rates", "high")
+            c2 = loan_crm.save_call_task(conn, RUN, "D-102", "Done already", "x")
+            loan_crm.mark_call_done(conn, c2, "Someone")
+            loan_crm.save_briefing(conn, RUN, "Old briefing", "old")
+            b2 = loan_crm.save_briefing(conn, RUN, "Monday briefing", "Three settlements this week.")
+        state = ui_server.team_state()
+        self.assertEqual(state["job"], "briefing")
+        self.assertEqual([(e["id"], e["client"]) for e in state["escalations"]], [(e2, ""), (e1, "Jordan Blake")])
+        self.assertEqual([(c["id"], c["priority"]) for c in state["call_tasks"]], [(c1, "high")])
+        self.assertEqual(state["call_tasks"][0]["client"], "Sam Whitfield")
+        self.assertEqual((state["briefing"]["id"], state["briefing"]["title"]), (b2, "Monday briefing"))
+
+    def test_resolve_an_escalation(self):
+        self.seed()
+        with contextlib.closing(loan_crm.connect(self.db)) as conn:
+            eid = loan_crm.escalate(conn, RUN, "D-104", "compliance-checker", "failed-check", "Failed twice")
+        for bad in ({"id": eid, "note": ""}, {"id": eid, "note": "x" * 501}, {"id": None, "note": "ok"},
+                    {"id": True, "note": "ok"}, {"id": "x", "note": "ok"}):
+            with self.assertRaises(ValueError, msg=bad):
+                ui_server.team_resolve_escalation(bad)
+        out = ui_server.team_resolve_escalation({"id": str(eid), "note": "  Called the client  "})
+        self.assertEqual((out["status"], out["resolved_by"], out["resolution_note"]), ("resolved", "Test Approver",
+                                                                                     "Called the client"))
+        with self.assertRaisesRegex(ValueError, "already resolved"):
+            ui_server.team_resolve_escalation({"id": eid, "note": "again"})
+        with self.assertRaises(KeyError):
+            ui_server.team_resolve_escalation({"id": 999, "note": "x"})
+        self.assertEqual(ui_server.team_state()["escalations"], [])
+
+    def test_mark_a_call_done(self):
+        self.seed()
+        with contextlib.closing(loan_crm.connect(self.db)) as conn:
+            tid = loan_crm.save_call_task(conn, RUN, "D-106", "Asked for a call", "Rates")
+        for bad in (None, True, "x", 1.5):
+            with self.assertRaises(ValueError, msg=bad):
+                ui_server.team_call_done({"id": bad})
+        out = ui_server.team_call_done({"id": tid})
+        self.assertEqual((out["status"], out["done_by"]), ("done", "Test Approver"))
+        with self.assertRaisesRegex(ValueError, "already"):
+            ui_server.team_call_done({"id": tid})
+        with self.assertRaises(KeyError):
+            ui_server.team_call_done({"id": 999})
+
+    def test_resolve_and_done_without_demo_data_do_not_create_a_database(self):
+        with self.assertRaises(KeyError):
+            ui_server.team_resolve_escalation({"id": 1, "note": "x"})
+        with self.assertRaises(KeyError):
+            ui_server.team_call_done({"id": 1})
+        self.assertFalse(os.path.exists(self.db))
 
     def test_state_for_a_chosen_run_hides_other_runs_decided_actions(self):
         self.seed()
@@ -741,7 +964,8 @@ class TeamApiTest(TeamBase):
     def test_state_with_no_team_run(self):
         state = ui_server.team_state()
         self.assertEqual((state["demo"], state["run"], state["timeline"], state["actions"]), (True, None, [], []))
-        self.assertEqual(len(state["rules"]), 6)
+        self.assertEqual((state["job"], state["escalations"], state["call_tasks"], state["briefing"]), (None, [], [], None))
+        self.assertEqual(len(state["rules"]), len(self.expected_rules()))
         self.assertFalse(os.path.exists(self.db))  # reading never creates the demo database
 
     def test_state_shows_a_dead_run_as_interrupted(self):
@@ -880,6 +1104,100 @@ class TeamHttpTest(TeamBase):
         code, out = self.call("POST", "/api/team/reseed", {})
         self.assertEqual((code, out["deals"]), (200, 8))
         self.assertEqual(self.call("GET", "/api/team")[1]["actions"], [])
+
+    def test_resolve_and_call_done_routes(self):
+        self.seed()
+        with contextlib.closing(loan_crm.connect(self.db)) as conn:
+            eid = loan_crm.escalate(conn, RUN, "D-104", "compliance-checker", "failed-check", "Failed twice")
+            tid = loan_crm.save_call_task(conn, RUN, "D-106", "Asked for a call", "Rates")
+        for path, body in (("/api/team/escalations/resolve", {"id": eid, "note": "Called"}),
+                           ("/api/team/calls/done", {"id": tid})):
+            self.assertEqual(self.call("POST", path, body, token=False)[0], 403)
+            code, out = self.call("POST", path, body)
+            self.assertEqual((code, out["status"]), (200, "resolved" if "escalations" in path else "done"))
+            self.assertEqual(self.call("POST", path, body)[0], 400)  # already closed
+            self.assertEqual(self.call("POST", path, {**body, "id": 999})[0], 404)
+            self.assertEqual(self.call("POST", path, {**body, "id": "x"})[0], 400)
+        out = self.call("GET", "/api/team")[1]
+        self.assertEqual((out["escalations"], out["call_tasks"]), ([], []))
+
+    def quiet(self):
+        """Patch the toasts and the run launch for the schedule routes."""
+        for p in (patch.object(ui_server.notify, "toast"), patch.object(ui_server, "launch")):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def state_path(self):
+        return os.path.join(os.path.dirname(self.db), "schedule_state.json")
+
+    def test_get_team_has_schedules_alerts_and_spend(self):
+        self.quiet()
+        code, out = self.call("GET", "/api/team")
+        self.assertEqual(code, 200)
+        self.assertEqual([s["id"] for s in out["schedules"]], ["daily-briefing", "morning-sweep"])
+        s = out["schedules"][1]
+        self.assertEqual(set(s), {"id", "name", "job", "enabled", "days", "time", "tz", "next_due", "next_due_label",
+                                  "last", "history"})
+        self.assertEqual((s["name"], s["enabled"], s["job"], s["days"], s["time"], s["tz"], s["last"], s["history"]),
+                         ("Morning pipeline sweep", False, "sweep", "mon-fri", "08:30", "Australia/Brisbane", None, []))
+        self.assertIn(" 08:30 Brisbane", s["next_due_label"])
+        self.assertEqual((out["alerts"], out["spend_today"], out["daily_budget"]), ([], 0, 5.0))
+        self.assertFalse(os.path.exists(self.db))  # reading creates neither the database nor the state file
+        self.assertFalse(os.path.exists(self.state_path()))
+
+    def test_enable_and_disable_a_schedule(self):
+        self.quiet()
+        body = {"id": "morning-sweep", "enabled": True}
+        self.assertEqual(self.call("POST", "/api/team/schedule", body, token=False)[0], 403)
+        self.assertFalse(os.path.exists(self.state_path()))
+        code, out = self.call("POST", "/api/team/schedule", body)
+        self.assertEqual(code, 200)
+        self.assertTrue(out["schedules"][1]["enabled"])
+        s = self.call("GET", "/api/team")[1]["schedules"][1]
+        self.assertTrue(s["enabled"])
+        self.assertIn(" 08:30 Brisbane", s["next_due_label"])
+        with open(self.state_path(), encoding="utf-8") as f:
+            saved = json.load(f)["schedules"]["morning-sweep"]
+        self.assertTrue(saved["enabled"])
+        self.assertIsNotNone(saved["last_slot"])  # set to the latest past slot, so it is never fired
+        for bad in ({"id": "morning-sweep", "enabled": "yes"}, {"enabled": True}):
+            self.assertEqual(self.call("POST", "/api/team/schedule", bad)[0], 400)
+        self.assertEqual(self.call("POST", "/api/team/schedule", {"id": "nope", "enabled": True})[0], 404)
+        self.call("POST", "/api/team/schedule", {"id": "morning-sweep", "enabled": False})
+        self.assertFalse(self.call("GET", "/api/team")[1]["schedules"][1]["enabled"])
+
+    def test_fire_a_schedule_now(self):
+        self.quiet()
+        code, out = self.call("POST", "/api/team/schedule/fire", {"id": "daily-briefing"})
+        self.assertEqual(code, 200)
+        self.assertEqual({k: out["team"][k] for k in ("job", "trigger", "schedule_id")},
+                         {"job": "briefing", "trigger": "manual", "schedule_id": "daily-briefing"})
+        s = self.call("GET", "/api/team")[1]["schedules"][0]
+        self.assertEqual((s["last"]["run_id"], s["last"]["trigger"], len(s["history"])), (out["id"], "manual", 1))
+        ui_server.PROCS[out["id"]] = object()  # still running
+        code, err = self.call("POST", "/api/team/schedule/fire", {"id": "morning-sweep"})
+        self.assertEqual(code, 400)
+        self.assertIn("already running", err["error"])
+        self.assertEqual(self.call("POST", "/api/team/schedule/fire", {"id": "nope"})[0], 404)
+        self.assertEqual(self.call("POST", "/api/team/schedule/fire", {"id": "nope"}, token=False)[0], 403)
+
+    def test_ack_alerts(self):
+        self.quiet()
+        os.makedirs(os.path.dirname(self.state_path()), exist_ok=True)
+        alerts = [{"id": i, "ts": "2026-12-14T00:00:0%dZ" % i, "level": "error", "text": f"alert {i}", "acked": i == 2}
+                  for i in (1, 2, 3)]
+        with open(self.state_path(), "w", encoding="utf-8") as f:
+            json.dump({"schedules": {}, "alerts": alerts, "alerted_runs": []}, f)
+        self.assertEqual([a["id"] for a in self.call("GET", "/api/team")[1]["alerts"]], [3, 1])  # unacked, newest first
+        self.assertEqual(self.call("POST", "/api/team/alerts/ack", {"id": 1}, token=False)[0], 403)
+        code, out = self.call("POST", "/api/team/alerts/ack", {"id": 1})
+        self.assertEqual((code, [a["id"] for a in out["alerts"]]), (200, [3]))
+        self.assertEqual(self.call("POST", "/api/team/alerts/ack", {"id": 999})[0], 404)
+        for bad in ("x", True, None, 1.5):
+            self.assertEqual(self.call("POST", "/api/team/alerts/ack", {"id": bad})[0], 400, bad)
+        code, out = self.call("POST", "/api/team/alerts/ack", {"id": "all"})
+        self.assertEqual((code, out["alerts"]), (200, []))
+        self.assertEqual(self.call("GET", "/api/team")[1]["alerts"], [])
 
 
 if __name__ == "__main__":

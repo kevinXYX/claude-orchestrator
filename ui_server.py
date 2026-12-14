@@ -7,6 +7,8 @@ import binascii
 import glob
 import itertools
 import json
+import logging
+import math
 import os
 import re
 import secrets
@@ -22,17 +24,20 @@ from contextlib import closing, contextmanager
 from datetime import date, datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
+from zoneinfo import ZoneInfo
 
 import cco
 import notify
 import run_git
 import task_queue
-from team import loan_crm
+from team import loan_crm, tool_names
 
 sys.path.insert(0, os.path.join(cco.REPO, "hooks"))
 os.environ.setdefault("CCO_HOME", cco.ORCH)  # share limits.json and config with the installed hooks, not the repo copy
 from cost_guard import last_main_usage, lines_reversed  # noqa: E402
 import limits as plan_limits  # noqa: E402
+
+log = logging.getLogger("cco.ui")
 
 PROJECTS = os.path.join(cco.CLAUDE, "projects")
 PLANS = os.path.join(cco.ORCH, "plans")
@@ -69,13 +74,18 @@ Task:
 {task}"""
 
 # Bot team runs (the demo loan pipeline): a Head of Staff session with only the loan MCP tools and its specialist subagents.
-TEAM_TASK = "Run the morning pipeline sweep."
+TEAM_JOBS = {"sweep": "Run the morning pipeline sweep.", "briefing": "Run the daily briefing."}  # job -> its task
+TEAM_JOB_LABELS = {"sweep": "morning sweep", "briefing": "daily briefing"}
+TEAM_TRIGGERS = ("manual", "scheduled", "catch-up", "retry")
+TEAM_TASK = TEAM_JOBS["sweep"]
 TEAM_SYSTEM_PROMPT = ("You are the Head of Staff for a demo loan pipeline. Use the head-of-staff skill in this workspace "
                       "and follow it exactly. All data is fictional demo data.")
 TEAM_CONTINUE_PROMPT = ("Continue the morning pipeline sweep from where it stopped. Follow the head-of-staff skill. Check "
                         "list_actions before you queue or send anything, so nothing is queued or sent twice.")
-TEAM_TOOLS = ("list_deals", "get_deal", "add_note", "queue_message", "wait_for_decision", "send_message", "list_actions",
-              "get_rules")
+TEAM_CONTINUE_PROMPTS = {"sweep": TEAM_CONTINUE_PROMPT,
+                         "briefing": ("Continue the daily briefing from where it stopped. Follow the head-of-staff skill. "
+                                      "If this run already saved the briefing, don't save it again.")}
+TEAM_TOOLS = tool_names.TOOLS  # the loan MCP server registers exactly these (a test checks it)
 TEAM_ALLOWED = [f"mcp__loan__{t}" for t in TEAM_TOOLS] + ["Agent", "Task", "Skill"]
 TEAM_BUILTIN_TOOLS = ["Task", "Skill"]  # --tools: the only built-in tools the session has (Task is what dispatches agents)
 # PowerShell and the browser are denied too: the user's global settings turn Claude in Chrome on and pre-approve its tools
@@ -83,8 +93,16 @@ TEAM_DISALLOWED = ["Bash", "Write", "Edit", "NotebookEdit", "WebFetch", "WebSear
                    "mcp__claude-in-chrome"]
 TEAM_NOTE_MAX = 500
 _team_lock = threading.RLock()  # one bot team run at a time: held from the "is one running" check until the launch
+TEAM_SCHEDULES = (
+    {"id": "daily-briefing", "name": "Founder's daily briefing", "job": "briefing", "days": "mon-fri", "time": "07:45",
+     "tz": "Australia/Brisbane", "enabled": False},
+    {"id": "morning-sweep", "name": "Morning pipeline sweep", "job": "sweep", "days": "mon-fri", "time": "08:30",
+     "tz": "Australia/Brisbane", "enabled": False},
+)
 TEAM_DEFAULTS = {"workspace": os.path.join(cco.REPO, "team", "workspace"), "db": "", "head_model": "sonnet",
-                 "budget_usd": 2.0, "approver_name": "Dashboard user"}
+                 "budget_usd": 2.0, "approver_name": "Dashboard user", "daily_budget_usd": 5.0, "grace_minutes": 15,
+                 "catchup_hours": 6, "retry_delay_seconds": 120, "max_attempts": 2, "scheduler": True,
+                 "schedules": [dict(s) for s in TEAM_SCHEDULES]}
 
 def load_token():
     """One token per install, kept on disk, so open dashboard tabs keep working across restarts."""
@@ -973,25 +991,27 @@ def pump(run_id, proc, out, err):
     proc.wait()
     out.close()
     err.close()
-    PROCS.pop(run_id, None)
-    meta = load_meta(run_id)
-    failed = proc.returncode != 0 or (meta.get("result") or {}).get("error")
-    if meta.get("stopping"):
-        meta["status"] = "stopped"
-    elif is_paused(meta.get("session_id")):
-        meta["status"] = "paused"
-    elif cut_off(run_id, meta.get("stderr_from") or 0):
-        meta["status"] = "interrupted"
-        meta["ended_reason"] = ("Claude Code ended the run while agents were still working (it stops waiting for "
-                                "background agents after a time limit). Click Continue to resume from the plan file.")
-    elif failed:
-        meta["status"] = "failed"
-    elif meta.get("phase") == "plan":
-        meta["status"] = "awaiting-approval"
-    else:
-        meta["status"] = "done"
-    meta["finished"] = iso(time.time())
-    save_meta(meta)
+    try:  # the run leaves PROCS only once its final status is on disk, so no reader sees it as "interrupted" meanwhile
+        meta = load_meta(run_id)
+        failed = proc.returncode != 0 or (meta.get("result") or {}).get("error")
+        if meta.get("stopping"):
+            meta["status"] = "stopped"
+        elif is_paused(meta.get("session_id")):
+            meta["status"] = "paused"
+        elif cut_off(run_id, meta.get("stderr_from") or 0):
+            meta["status"] = "interrupted"
+            meta["ended_reason"] = ("Claude Code ended the run while agents were still working (it stops waiting for "
+                                    "background agents after a time limit). Click Continue to resume from the plan file.")
+        elif failed:
+            meta["status"] = "failed"
+        elif meta.get("phase") == "plan":
+            meta["status"] = "awaiting-approval"
+        else:
+            meta["status"] = "done"
+        meta["finished"] = iso(time.time())
+        save_meta(meta)
+    finally:
+        PROCS.pop(run_id, None)
     if meta["status"] in ("awaiting-approval", "done", "failed", "interrupted") or (meta["status"] == "paused" and meta.get("paused_reason")):
         notify_run(meta, meta["status"])
 
@@ -1186,7 +1206,8 @@ def _resume(body, run):
         run["messages"].append({"at": iso(time.time()), "kind": "continue", "text": ""})
         run.pop("result", None)
         save_meta(run)
-        prompt = TEAM_CONTINUE_PROMPT if run.get("kind") == "team" else CONTINUE_PROMPT[phase].format(commit=commit_rule(run))
+        prompt = (TEAM_CONTINUE_PROMPTS.get((run.get("team") or {}).get("job"), TEAM_CONTINUE_PROMPT)
+                  if run.get("kind") == "team" else CONTINUE_PROMPT[phase].format(commit=commit_rule(run)))
         launch(run, prompt, resume=run["session_id"])
     return {"paused": False, "session_id": sid}
 
@@ -1448,11 +1469,97 @@ def open_in_vscode(body):
 
 # ---------------------------------------------------------------- bot team
 
+WEEKDAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
+SCHEDULE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,39}")
+SCHEDULE_TIME = re.compile(r"(?:[01]\d|2[0-3]):[0-5]\d")
+_schedule_warned = set()  # config warnings already logged: team_config runs on every poll, so each is logged once
+
+
+def _warn_once(text):
+    if text not in _schedule_warned:
+        _schedule_warned.add(text)
+        log.warning(text)
+
+
+def schedule_days(days):
+    """The weekdays (0 = Monday) of a schedule's "days": "mon-fri", or a comma list of mon..sun such as "mon,wed"."""
+    text = str(days or "").strip().lower().replace(" ", "")
+    if text == "mon-fri":
+        return frozenset(range(5))
+    parts = text.split(",")
+    if not text or any(p not in WEEKDAYS for p in parts):
+        raise ValueError(f'days must be "mon-fri" or a comma list of mon..sun, not {days!r}')
+    return frozenset(WEEKDAYS.index(p) for p in parts)
+
+
+def _schedule_entry(entry):
+    """One schedule from config.json, checked and tidied; ValueError says what is wrong with it."""
+    if not isinstance(entry, dict):
+        raise ValueError("it is not an object")
+    sid = entry.get("id")
+    if not isinstance(sid, str) or not SCHEDULE_ID.fullmatch(sid):
+        raise ValueError("id must be 1-40 letters, digits, - or _")
+    job = entry.get("job")
+    if not isinstance(job, str) or job not in TEAM_JOBS:
+        raise ValueError(f"job must be one of: {', '.join(TEAM_JOBS)}")
+    schedule_days(entry.get("days"))
+    if not isinstance(entry.get("time"), str) or not SCHEDULE_TIME.fullmatch(entry["time"]):
+        raise ValueError("time must be HH:MM, 24-hour")
+    try:
+        ZoneInfo(entry.get("tz"))
+    except Exception:
+        raise ValueError(f"tz {entry.get('tz')!r} is not a known time zone")
+    enabled = entry.get("enabled", False)
+    if not isinstance(enabled, bool):
+        raise ValueError("enabled must be true or false")
+    name = entry.get("name")
+    return {"id": sid, "name": name.strip()[:80] if isinstance(name, str) and name.strip() else sid, "job": job,
+            "days": str(entry["days"]).strip().lower().replace(" ", ""), "time": entry["time"], "tz": entry["tz"],
+            "enabled": enabled}
+
+
+def _team_schedules(raw):
+    """team.schedules from config.json: bad entries are skipped with a logged warning, never a crash."""
+    if not isinstance(raw, list):
+        _warn_once("team.schedules in config.json is not a list; using the default schedules")
+        return [dict(s) for s in TEAM_DEFAULTS["schedules"]]
+    out, seen = [], set()
+    for i, entry in enumerate(raw):
+        try:
+            s = _schedule_entry(entry)
+            if s["id"] in seen:
+                raise ValueError(f"the id {s['id']!r} is used twice")
+        except ValueError as exc:
+            _warn_once(f"team.schedules[{i}] in config.json was skipped: {exc}")
+            continue
+        seen.add(s["id"])
+        out.append(s)
+    return out
+
+
 def team_config():
     """The "team" block of config.json over TEAM_DEFAULTS; a missing, empty or invalid value keeps the default."""
     block = cco.installed_config().get("team")
     block = block if isinstance(block, dict) else {}
-    cfg = dict(TEAM_DEFAULTS)
+    cfg = dict(TEAM_DEFAULTS, schedules=[dict(s) for s in TEAM_DEFAULTS["schedules"]])
+    # (key, lowest, highest, what to say): the caps keep every timedelta built from these far from an OverflowError
+    for key, low, high, rule in (("daily_budget_usd", 0, math.inf, "a number above 0"),
+                                 ("grace_minutes", 0, 1440, "a number from 0 to 1440"),
+                                 ("catchup_hours", 0, 168, "a number from 0 to 168"),
+                                 ("retry_delay_seconds", 0, 86400, "a number from 0 to 86400"),
+                                 ("max_attempts", 1, 5, "a whole number from 1 to 5")):
+        if key not in block:
+            continue
+        v = block[key]
+        ok = (isinstance(v, int) if key == "max_attempts" else isinstance(v, (int, float))) and not isinstance(v, bool)
+        if ok and math.isfinite(v) and low <= v <= high and not (key == "daily_budget_usd" and v <= 0):
+            cfg[key] = float(v) if key == "daily_budget_usd" else v
+        else:
+            _warn_once(f"team.{key} in config.json must be {rule}; using {TEAM_DEFAULTS[key]}")
+    if isinstance(block.get("scheduler"), bool):
+        cfg["scheduler"] = block["scheduler"]
+    if "schedules" in block:
+        cfg["schedules"] = _team_schedules(block["schedules"])
     for key in ("head_model", "approver_name"):
         if isinstance(block.get(key), str) and block[key].strip():
             cfg[key] = block[key].strip()
@@ -1493,9 +1600,20 @@ def team_slot(meta):
         busy = next((m for m in team_runs() if m["id"] != meta.get("id") and m.get("status") in RUNNING), None)
         if busy:
             raise ValueError(f"A bot team run is already running: {busy['id']}")
-        if meta.get("session_id") and meta.get("id") not in PROCS:
+        if meta.get("session_id") and meta.get("id") not in PROCS:  # Continue or a message relaunches a finished run
             team_budget(meta, resume=True)
+            check_daily_cap()  # un-pausing a live run doesn't come here: it starts nothing new
         yield
+
+
+def check_daily_cap(cfg=None):
+    """Refuse a bot team start, Continue or message once today's team spend reaches team.daily_budget_usd. Spend is
+    counted by the day each run was created, so a run continued today still adds its spend to the day it started."""
+    cfg = cfg or team_config()
+    spent, cap = daily_team_spend(), cfg["daily_budget_usd"]
+    if spent >= cap:
+        raise ValueError(f"Daily bot team budget used: US${spent:.2f} of US${cap:.2f} today. Raise "
+                         "team.daily_budget_usd or wait until tomorrow.")
 
 
 def write_team_mcp(run_id, db, workspace):
@@ -1505,10 +1623,18 @@ def write_team_mcp(run_id, db, workspace):
         "env": {"CCO_TEAM_DB": db, "CCO_TEAM_RUN": run_id, "CCO_TEAM_RULES": os.path.join(os.path.abspath(workspace), "rules")}}}})
 
 
-def start_team_run(body):
-    """A bot team run: headless Head of Staff in the team workspace, no git branch, seeded demo data if there is none."""
+def start_team_run(body, trigger="manual", schedule_id=None):
+    """A bot team run: headless Head of Staff in the team workspace, no git branch, seeded demo data if there is none.
+    body "job" picks the job (sweep, the default, or briefing). trigger and schedule_id are only ever set by the
+    scheduler and "Fire now", never from a request body. Refused once today's team spend reaches the daily cap."""
+    job = body.get("job") or "sweep"
+    if not isinstance(job, str) or job not in TEAM_JOBS:
+        raise ValueError(f"job must be one of: {', '.join(TEAM_JOBS)}")
+    if trigger not in TEAM_TRIGGERS:
+        raise ValueError(f"trigger must be one of: {', '.join(TEAM_TRIGGERS)}")
     with team_slot({"kind": "team"}):  # refuses while another team run is running; held until this one is launched
         cfg = team_config()
+        check_daily_cap(cfg)
         workspace = cfg["workspace"]
         if not os.path.isdir(workspace):
             raise ValueError(f"the team workspace folder was not found: {workspace}")
@@ -1516,15 +1642,17 @@ def start_team_run(body):
         with closing(loan_crm.connect(db)) as conn:  # creates the file if it is missing
             if not loan_crm.list_deals(conn):
                 loan_crm.seed(conn, date.today())
-        task = str(body.get("task") or "").strip() or TEAM_TASK
+        task = str(body.get("task") or "").strip() or TEAM_JOBS[job]
         run_id = uuid.uuid4().hex[:12]
         os.makedirs(run_dir(run_id))
         write_team_mcp(run_id, db, workspace)
+        team = {"budget_usd": cfg["budget_usd"], "db": db, "head_model": cfg["head_model"], "job": job, "trigger": trigger}
+        if schedule_id:
+            team["schedule_id"] = schedule_id
         meta = {"id": run_id, "project_path": os.path.abspath(workspace), "task": task, "mode": "full",
                 "permission_mode": "default", "planner": {"model": cfg["head_model"], "effort": "inherit"},
                 "created": iso(time.time()), "status": "executing", "phase": "execute", "messages": [], "attachments": [],
-                "git": {"enabled": False, "reason": "demo team run"}, "kind": "team",
-                "team": {"budget_usd": cfg["budget_usd"], "db": db, "head_model": cfg["head_model"]}}
+                "git": {"enabled": False, "reason": "demo team run"}, "kind": "team", "team": team}
         save_meta(meta)
         launch(meta, task)
         return meta
@@ -1624,6 +1752,19 @@ def team_timeline(run_id, db=None, detail=False):
                     add(ts, "queued", issuer, "approval queue", f"{inp.get('deal_id') or '?'} to {inp.get('recipient') or '?'}: {inp.get('subject') or ''}")
                 elif name == "mcp__loan__send_message":
                     add(ts, "sent", issuer, "outbox", f"Sent #{inp.get('action_id')} to the outbox folder")
+                elif name == "mcp__loan__propose_change":
+                    add(ts, "change proposed", issuer, "approval queue", f"{inp.get('deal_id') or '?'} {inp.get('field') or '?'} "
+                        f"-> {inp.get('new_value') or ''}: {str(inp.get('reason') or '')[:300]}")
+                elif name == "mcp__loan__apply_change":
+                    add(ts, "change applied", issuer, "CRM", f"Applied change #{inp.get('action_id')}")
+                elif name == "mcp__loan__escalate":
+                    add(ts, "escalated", issuer, "a person", f"{inp.get('deal_id') or 'whole run'} ({inp.get('kind') or '?'}): "
+                        f"{str(inp.get('reason') or '')[:300]}")
+                elif name == "mcp__loan__save_call_task":
+                    add(ts, "call task", issuer, "call list", f"{inp.get('deal_id') or '?'} ({inp.get('priority') or 'normal'}): "
+                        f"{str(inp.get('reason') or '')[:300]}")
+                elif name == "mcp__loan__save_briefing":
+                    add(ts, "briefing saved", issuer, "founder", str(inp.get("title") or "")[:120])
                 elif name == "mcp__loan__wait_for_decision":
                     raw = inp.get("action_ids")
                     ids = {i for i in (raw if isinstance(raw, list) else [raw]) if isinstance(i, int) and not isinstance(i, bool)}
@@ -1643,7 +1784,10 @@ def team_timeline(run_id, db=None, detail=False):
                         async_ids.add(c["tool_use_id"])
                         continue
                     report = _report_text(text)
-                    add(ts, "return", dispatched[c["tool_use_id"]], "Head of Staff", report[:300], call=c["tool_use_id"], full=report)
+                    usage = o.get("toolUseResult") or o.get("tool_use_result")
+                    tokens = usage.get("totalTokens") if isinstance(usage, dict) else None
+                    shown = report[:300] + (f" ({tokens} tokens)" if isinstance(tokens, int) and not isinstance(tokens, bool) else "")
+                    add(ts, "return", dispatched[c["tool_use_id"]], "Head of Staff", shown, call=c["tool_use_id"], full=report)
         elif o.get("type") == "system" and o.get("subtype") == "task_notification" and o.get("tool_use_id") in async_ids:
             report = _report_text(str(o.get("summary") or ""))
             add(ts, "return", dispatched[o["tool_use_id"]], "Head of Staff", report[:300], call=o["tool_use_id"], full=report)
@@ -1682,8 +1826,9 @@ def team_timeline(run_id, db=None, detail=False):
                 continue
             word = "Rejected" if a["status"] == "rejected" else "Approved"
             note = (a.get("decision_note") or "").strip()
-            add(ts, "decision", a.get("decided_by") or "", "", f"{word} #{a['id']} ({a['deal_id']})" + (f": {note}" if note else ""),
-                action=a["id"])
+            what = (f"change #{a['id']} ({a['deal_id']} {a.get('field')} -> {a.get('new_value') or ''})"
+                    if a.get("kind") == "change" else f"#{a['id']} ({a['deal_id']})")
+            add(ts, "decision", a.get("decided_by") or "", "", f"{word} {what}" + (f": {note}" if note else ""), action=a["id"])
     order = sorted(range(len(rows)), key=lambda i: (rows[i][0] is not None, rows[i][0] or 0.0, i))
     out = []
     for i in order:
@@ -1700,10 +1845,12 @@ def team_runs():
 
 
 def team_rules(workspace):
+    """The files that make up the team, as they are on disk: the skill, every agent, every rules page, guardrails.json."""
     ws = os.path.abspath(workspace)
-    return [os.path.join(ws, ".claude", "skills", "head-of-staff", "SKILL.md")] + [
-        os.path.join(ws, ".claude", "agents", f"{a}.md") for a in ("pipeline-checker", "followup-writer", "compliance-checker")] + [
-        os.path.join(ws, "rules", f"{r}.md") for r in ("sweep-rules", "message-rules")]
+    skill, guard = os.path.join(ws, ".claude", "skills", "head-of-staff", "SKILL.md"), os.path.join(ws, "rules", "guardrails.json")
+    md = lambda *parts: sorted(p for p in glob.glob(os.path.join(ws, *parts, "*.md")) if os.path.isfile(p))
+    return [p for p in (skill,) if os.path.isfile(p)] + md(".claude", "agents") + md("rules") + [
+        p for p in (guard,) if os.path.isfile(p)]
 
 
 def team_state(run_id=None):
@@ -1717,22 +1864,74 @@ def team_state(run_id=None):
         meta = runs[0] if runs else None  # all_runs is newest first
     team = (meta or {}).get("team") or {}
     db = team.get("db") or team_db(cfg)
-    actions = []
+    actions, escalations, call_tasks, briefing = [], [], [], None
     if os.path.exists(db):  # reading never creates the demo database
         with closing(loan_crm.connect(db)) as conn:
             mine = loan_crm.list_actions(conn, meta["id"]) if meta else []
             pending = loan_crm.list_actions(conn, status="pending")
             clients = {d["id"]: d["client"] for d in loan_crm.list_deals(conn)}
+            escalations, call_tasks = loan_crm.list_escalations(conn, "open"), loan_crm.list_call_tasks(conn, "open")
+            briefing = loan_crm.latest_briefing(conn)
         have = {a["id"] for a in mine}
         actions = sorted(mine + [a for a in pending if a["id"] not in have], key=lambda a: a["id"], reverse=True)
-        for a in actions:
-            a["client"] = clients.get(a["deal_id"]) or ""
+        for row in actions + escalations + call_tasks:
+            row["client"] = clients.get(row["deal_id"]) or ""
     run = None
     if meta:
         run = {"id": meta["id"], "status": meta.get("status"), "cost": meta.get("cost_total"),
                "budget": team.get("budget_usd") or cfg["budget_usd"]}
+    now = datetime.now(timezone.utc)
+    with _schedule_lock:
+        try:  # reading never creates the state file; only a corrupt one is reset (and alerted)
+            sched, _, new_alerts = _open_schedule_state(now, cfg)
+        except OSError:
+            sched, new_alerts = _fresh_schedule_state(), []
+    for alert in new_alerts:
+        _toast_alert(alert)
     return {"demo": True, "run": run, "actions": actions, "timeline": team_timeline(meta["id"]) if meta else [],
-            "rules": team_rules(cfg["workspace"]), "outbox": str(loan_crm.outbox_dir(db)), "approver": cfg["approver_name"]}
+            "rules": team_rules(cfg["workspace"]), "outbox": str(loan_crm.outbox_dir(db)), "approver": cfg["approver_name"],
+            "schedules": team_schedules_view(cfg, sched, {m["id"]: m for m in runs}, now),
+            "alerts": [a for a in reversed(sched["alerts"]) if not a["acked"]],
+            "spend_today": daily_team_spend(runs=runs), "daily_budget": cfg["daily_budget_usd"],
+            "job": (team.get("job") or "sweep") if meta else None,  # runs from before jobs existed were sweeps
+            "escalations": escalations, "call_tasks": call_tasks, "briefing": briefing}
+
+
+def _row_id(body, what):
+    """The "id" of a POST body as an int; ValueError names what it should have been."""
+    rid = body.get("id")
+    if isinstance(rid, bool) or not isinstance(rid, (int, str)) or not str(rid).strip().isdigit():
+        raise ValueError(f"id must be the number of {what}")
+    return int(rid)
+
+
+def team_resolve_escalation(body):
+    """A person closes an open escalation with a note; stamped with the configured approver name."""
+    eid = _row_id(body, "an escalation")
+    note = str(body.get("note") or "").strip()
+    if not note:
+        raise ValueError("write a short note on what was done")
+    if len(note) > TEAM_NOTE_MAX:
+        raise ValueError(f"the note can be at most {TEAM_NOTE_MAX} characters")
+    cfg = team_config()
+    db = team_db(cfg)
+    if not os.path.exists(db):
+        raise KeyError("no demo data yet")
+    with closing(loan_crm.connect(db)) as conn:
+        loan_crm.resolve_escalation(conn, eid, cfg["approver_name"], note)
+        return dict(conn.execute("SELECT * FROM escalations WHERE id = ?", (eid,)).fetchone())
+
+
+def team_call_done(body):
+    """A person marks a call task done; stamped with the configured approver name."""
+    tid = _row_id(body, "a call task")
+    cfg = team_config()
+    db = team_db(cfg)
+    if not os.path.exists(db):
+        raise KeyError("no demo data yet")
+    with closing(loan_crm.connect(db)) as conn:
+        loan_crm.mark_call_done(conn, tid, cfg["approver_name"])
+        return dict(conn.execute("SELECT * FROM call_tasks WHERE id = ?", (tid,)).fetchone())
 
 
 def team_decide(body):
@@ -1760,6 +1959,539 @@ def team_reseed(body):
         db = team_db()
         with closing(loan_crm.connect(db)) as conn:
             return {"deals": loan_crm.seed(conn, date.today()), "db": db}
+
+
+# ---------------------------------------------------------------- bot team schedules, retries, alerts, daily cap
+
+SCHEDULE_HISTORY_MAX, SCHEDULE_ALERTS_MAX = 20, 50
+SCHEDULER_SECONDS = 30
+SLOT_MAX_DAYS = 400  # a last_slot older than this counts from here (a dashboard that was off for a year)
+_schedule_lock = threading.RLock()  # the state file's read-modify-write; taken after _team_lock, never before it
+
+
+def _number(v):
+    return v if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) else None
+
+
+def _events_cost(run_id):
+    """The largest total_cost_usd of a run's result events (the CLI reports it cumulatively over resumes), or 0."""
+    best = 0.0
+    try:
+        with open(os.path.join(run_dir(run_id), "events.jsonl"), "rb") as f:
+            for line in f:
+                if b'"total_cost_usd"' not in line:
+                    continue
+                try:
+                    o = json.loads(line)
+                except (ValueError, RecursionError):
+                    continue
+                if isinstance(o, dict) and o.get("type") == "result" and (_number(o.get("total_cost_usd")) or 0) > best:
+                    best = o["total_cost_usd"]
+    except (OSError, KeyError):
+        pass
+    return best
+
+
+def daily_team_spend(day=None, runs=None):
+    """US$ spent by bot team runs that started on `day` (default today), by the PC's local date of each run's start.
+    A finished run with no cost recorded (e.g. the dashboard stopped before pump saw its result) is read from its events."""
+    day = day or date.today()
+    total = 0.0
+    for m in team_runs() if runs is None else runs:
+        try:
+            started = datetime.strptime(m.get("created") or "", "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+        except (TypeError, ValueError):
+            continue
+        if started.astimezone().date() != day:
+            continue
+        cost = _number(m.get("cost_total")) or 0
+        if cost <= 0 and m.get("status") not in RUNNING:
+            cost = _events_cost(m["id"])
+        total += max(cost, 0)
+    return round(total, 4)
+
+
+def _aware(dt, what):
+    if not isinstance(dt, datetime) or dt.utcoffset() is None:
+        raise ValueError(f"{what} must be a timezone-aware datetime")
+    return dt
+
+
+def _now_utc(now=None):
+    return datetime.now(timezone.utc) if now is None else _aware(now, "now").astimezone(timezone.utc)
+
+
+def _utc_iso(dt):
+    return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _parse_utc(text):
+    """An ISO time from the state file as an aware UTC datetime, or None."""
+    if not isinstance(text, str):
+        return None
+    try:
+        dt = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    return (dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)).astimezone(timezone.utc)
+
+
+def slots_between(schedule, after_utc, until_utc):
+    """The schedule's due times S with after_utc < S <= until_utc, oldest first, as aware UTC datetimes. Days and time
+    are read in the schedule's own time zone, so 08:30 Brisbane stays 08:30 Brisbane on both sides of a DST change."""
+    _aware(after_utc, "after_utc")
+    _aware(until_utc, "until_utc")
+    tz = ZoneInfo(schedule["tz"])
+    hour, minute = (int(x) for x in schedule["time"].split(":"))
+    days = schedule_days(schedule["days"])
+    out, day, last = [], after_utc.astimezone(tz).date(), until_utc.astimezone(tz).date()
+    while day <= last:
+        if day.weekday() in days:
+            slot = datetime(day.year, day.month, day.day, hour, minute, tzinfo=tz).astimezone(timezone.utc)
+            if after_utc < slot <= until_utc:
+                out.append(slot)
+        day += timedelta(days=1)
+    return out
+
+
+def latest_slot(schedule, now):
+    """The newest due time <= now (None only for a schedule with no days, which config never lets through)."""
+    found = slots_between(schedule, now - timedelta(days=8), now)
+    return found[-1] if found else None
+
+
+def next_slot(schedule, now):
+    found = slots_between(schedule, now, now + timedelta(days=8))
+    return found[0] if found else None
+
+
+def _tz_label(tz):
+    return tz.rsplit("/", 1)[-1].replace("_", " ")
+
+
+def _slot_label(schedule, slot):
+    """e.g. "08:30 Brisbane Tue 15 Dec", in the schedule's time zone."""
+    there = slot.astimezone(ZoneInfo(schedule["tz"]))
+    return f"{there:%H:%M} {_tz_label(schedule['tz'])} {there:%a} {there.day} {there:%b}"
+
+
+def _due_label(schedule, slot, local_tz=None):
+    """e.g. "Tue 08:30 Brisbane (06:30 your time)"; the part in brackets only when the PC's clock differs."""
+    there, here = slot.astimezone(ZoneInfo(schedule["tz"])), slot.astimezone(local_tz)
+    label = f"{there:%a %H:%M} {_tz_label(schedule['tz'])}"
+    if here.utcoffset() != there.utcoffset():
+        label += f" ({here:%a %H:%M} your time)" if here.date() != there.date() else f" ({here:%H:%M} your time)"
+    return label
+
+
+def schedule_state_path(cfg=None):
+    """schedule_state.json beside the demo database, never in the repo."""
+    return os.path.join(os.path.dirname(os.path.abspath(team_db(cfg))), "schedule_state.json")
+
+
+def _fresh_schedule_state():
+    # alerted_runs None = not yet baselined: the first tick records the failures that already exist without alerting them
+    return {"schedules": {}, "alerts": [], "alerted_runs": None}
+
+
+def _clean_schedule_state(raw):
+    """One schedule's entry in the state file, with anything of the wrong type reset."""
+    raw = raw if isinstance(raw, dict) else {}
+    run_id = lambda v: v if isinstance(v, str) and re.fullmatch(r"[0-9a-f]{12}", v) else None
+    when = lambda v: v if _parse_utc(v) else None
+    attempt = raw.get("attempt")
+    history = raw.get("history") if isinstance(raw.get("history"), list) else []
+    return {"enabled": raw["enabled"] if isinstance(raw.get("enabled"), bool) else None,
+            "last_slot": when(raw.get("last_slot")), "last_run": run_id(raw.get("last_run")),
+            "attempt": attempt if isinstance(attempt, int) and not isinstance(attempt, bool) and attempt >= 0 else 0,
+            "finished_seen_at": when(raw.get("finished_seen_at")), "gave_up_run": run_id(raw.get("gave_up_run")),
+            "history": [h for h in history if isinstance(h, dict)][-SCHEDULE_HISTORY_MAX:]}
+
+
+def _clean_alert(a):
+    if not isinstance(a, dict) or not isinstance(a.get("id"), int) or isinstance(a.get("id"), bool):
+        return None
+    return {"id": a["id"], "ts": str(a.get("ts") or ""),
+            "level": a["level"] if a.get("level") in ("info", "warning", "error") else "error",
+            "text": str(a.get("text") or ""), "acked": a.get("acked") is True}
+
+
+def load_schedule_state(path):
+    """(state, problem). A missing file is a fresh state; an unreadable or wrongly shaped one is a fresh state plus a
+    description of what was wrong. OSError other than a missing file propagates: a locked file is not a corrupt one."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            raw = json.load(f)
+    except FileNotFoundError:
+        return _fresh_schedule_state(), None
+    except (ValueError, RecursionError) as exc:
+        return _fresh_schedule_state(), f"not valid JSON: {exc}"
+    if (not isinstance(raw, dict) or not isinstance(raw.get("schedules", {}), dict)
+            or not isinstance(raw.get("alerts", []), list) or not isinstance(raw.get("alerted_runs"), (list, type(None)))):
+        return _fresh_schedule_state(), "it does not have the expected layout"
+    alerts = [c for c in map(_clean_alert, raw.get("alerts", [])) if c]
+    alerted = raw.get("alerted_runs")
+    return {"schedules": {k: _clean_schedule_state(v) for k, v in raw.get("schedules", {}).items()},
+            "alerts": alerts[-SCHEDULE_ALERTS_MAX:],
+            "alerted_runs": None if alerted is None else [r for r in alerted if isinstance(r, str)]}, None
+
+
+def _save_schedule_state(path, state):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    cco.write_json_atomic(path, state)  # temp file + os.replace
+
+
+def _add_alert(state, now, level, text):
+    alerts = state["alerts"]
+    alert = {"id": max((a["id"] for a in alerts), default=0) + 1, "ts": _utc_iso(now), "level": level, "text": text,
+             "acked": False}
+    alerts.append(alert)
+    del alerts[:-SCHEDULE_ALERTS_MAX]
+    return alert
+
+
+def _toast_alert(alert):
+    """Best effort, behind the same notifications setting as run toasts; never raises."""
+    try:
+        if settings()["notifications"]:
+            notify.toast("Bot team alert", alert["text"], f"http://127.0.0.1:{PORT}/#team")
+    except Exception:
+        pass
+
+
+def _open_schedule_state(now, cfg=None):
+    """Under _schedule_lock: (state, path, new alerts). A corrupt file is kept as .corrupt and replaced by a fresh state
+    with one alert; a missing file is not created here."""
+    path = schedule_state_path(cfg)
+    state, problem = load_schedule_state(path)
+    if not problem:
+        return state, path, []
+    try:
+        os.replace(path, path + ".corrupt")
+    except OSError:
+        pass
+    alert = _add_alert(state, now, "error", f"The scheduler's state file could not be read ({problem}), so it was started "
+                       f"fresh and the old file was kept as {os.path.basename(path)}.corrupt. Schedules carry on from "
+                       "their next due time; any schedule switched on or off in the dashboard is back to its config.json "
+                       "setting.")
+    _save_schedule_state(path, state)
+    return state, path, [alert]
+
+
+def _add_history(st, slot, run_id, trigger, status, now, note=""):
+    st["history"].append({"slot": _utc_iso(slot) if slot else None, "run_id": run_id, "trigger": trigger,
+                          "status": status, "at": _utc_iso(now), "note": note})
+    del st["history"][:-SCHEDULE_HISTORY_MAX]
+
+
+def _ended(status):
+    return "failed" if status == "failed" else "was interrupted"
+
+
+def _start_job(schedule, trigger, start, busy, save):
+    """(run id, "") or (None, why it did not start). The decision is saved before the run starts, so a state file that
+    can't be written never starts the same slot twice."""
+    if busy["run"]:
+        return None, f"A bot team run is already running: {busy['run']}"
+    try:
+        save()
+    except OSError as exc:
+        return None, f"the schedule state could not be saved ({exc})"
+    try:
+        meta = start({"job": schedule["job"]}, trigger=trigger, schedule_id=schedule["id"])
+    except Exception as exc:
+        if not isinstance(exc, ValueError):  # a refusal is expected; anything else is worth a traceback in the console
+            log.exception("bot team scheduler: %s could not start", schedule["id"])
+        return None, str(exc) or type(exc).__name__
+    busy["run"] = meta["id"]
+    return meta["id"], ""
+
+
+def _tick_schedule(schedule, cfg, state, runs, busy, now, start, save):
+    """One schedule's part of a tick; returns the alerts it raised."""
+    sid, name = schedule["id"], schedule["name"]
+    st = state["schedules"].setdefault(sid, _clean_schedule_state({}))
+    if not (schedule["enabled"] if st["enabled"] is None else st["enabled"]):
+        return []
+    if not st["last_slot"]:  # new, or its state was lost: count from the latest past slot, never fire it
+        st["last_slot"] = _utc_iso(latest_slot(schedule, now) or now)
+        return []
+    if _parse_utc(st["last_slot"]) > now:  # the clock went back, or the state file came from elsewhere: never fire it
+        was, slot = st["last_slot"], latest_slot(schedule, now)
+        st["last_slot"] = _utc_iso(slot or now)
+        _add_history(st, slot, None, "scheduled", "reset", now,
+                     f"the saved last slot ({was}) was later than now, so the schedule counts from here")
+        return []
+    due = slots_between(schedule, max(_parse_utc(st["last_slot"]), now - timedelta(days=SLOT_MAX_DAYS)), now)
+    if not due:
+        return _retry_schedule(schedule, cfg, state, st, runs, busy, now, start, save)
+    slot, age = due[-1], now - due[-1]
+    grace, catchup = timedelta(minutes=cfg["grace_minutes"]), timedelta(hours=cfg["catchup_hours"])
+    if busy["run"] and age <= grace:
+        return []  # wait for the running one; a later tick decides
+    too_late = age > grace and age > catchup
+    missed = due[:-1] + ([slot] if too_late else [])
+    alerts = []
+    st.update(last_slot=_utc_iso(slot), attempt=1, last_run=None, finished_seen_at=None, gave_up_run=None)
+    if missed:
+        alerts.append(_add_alert(state, now, "warning", f"Missed {len(missed)} run(s) of {name} (last due "
+                                 f"{_slot_label(schedule, missed[-1])}); the dashboard was not running."))
+        _add_history(st, missed[-1], None, "scheduled", "missed", now, f"{len(missed)} run(s) missed")
+    if too_late:
+        return alerts
+    trigger = "scheduled" if age <= grace else "catch-up"
+    run_id, reason = _start_job(schedule, trigger, start, busy, save)
+    if not run_id:
+        _add_history(st, slot, None, trigger, "refused: " + reason, now)
+        alerts.append(_add_alert(state, now, "error", f"{name} did not run (due {_slot_label(schedule, slot)}): {reason}"))
+        return alerts
+    st["last_run"] = run_id
+    _add_history(st, slot, run_id, trigger, "started", now)
+    if trigger == "catch-up":
+        here = now.astimezone(ZoneInfo(schedule["tz"]))
+        alerts.append(_add_alert(state, now, "warning", f"Ran late: {name} was due at {_slot_label(schedule, slot)}, "
+                                 f"started at {here:%H:%M} {_tz_label(schedule['tz'])}."))
+    return alerts
+
+
+def _retry_schedule(schedule, cfg, state, st, runs, busy, now, start, save):
+    """A failed or interrupted scheduled run is started again once after retry_delay_seconds; after max_attempts a
+    person is alerted, once. Stopped, done and awaiting-approval runs are left alone."""
+    rid = st["last_run"]
+    if not rid or rid == st["gave_up_run"] or rid not in runs:
+        return []
+    status = runs[rid].get("status")
+    if status in RUNNING:  # continued by hand: the delay starts again if it fails again
+        st["finished_seen_at"] = None
+        return []
+    if status not in ("failed", "interrupted"):
+        return []
+    seen = _parse_utc(st["finished_seen_at"])
+    if not seen:
+        seen, st["finished_seen_at"] = now, _utc_iso(now)
+    name = schedule["name"]
+    if st["attempt"] >= cfg["max_attempts"]:
+        st["gave_up_run"] = rid
+        times = {1: "once", 2: "twice"}.get(st["attempt"], f"{st['attempt']} times")
+        return [_add_alert(state, now, "error", f"{name} failed {times} ({status}). A person needs to look at run {rid}.")]
+    if now < seen + timedelta(seconds=cfg["retry_delay_seconds"]) or busy["run"]:
+        return []
+    st.update(last_run=None, attempt=st["attempt"] + 1, finished_seen_at=None)
+    new_id, reason = _start_job(schedule, "retry", start, busy, save)
+    slot = _parse_utc(st["last_slot"])
+    if new_id:
+        st["last_run"] = new_id
+        _add_history(st, slot, new_id, "retry", "started", now, f"attempt {st['attempt']} after run {rid} {status}")
+        return []
+    _add_history(st, slot, None, "retry", "refused: " + reason, now, f"after run {rid} {status}")
+    return [_add_alert(state, now, "error", f"{name} could not be retried after run {rid} {_ended(status)}: {reason}")]
+
+
+def _alert_failed_runs(state, runs, now):
+    """One alert per team run (manual ones too) that ended failed or interrupted. Returns the alerts to toast: a run
+    that ended on its own was already toasted by pump, so only the others (e.g. cut off by a restart) are."""
+    failed = {rid: m for rid, m in runs.items() if m.get("status") in ("failed", "interrupted")}
+    if state["alerted_runs"] is None:  # a new state file: failures from before it existed are history, not news
+        state["alerted_runs"] = sorted(failed)
+        return []
+    known, toast = set(state["alerted_runs"]), []
+    for rid, m in sorted(failed.items(), key=lambda kv: kv[1].get("created") or ""):
+        if rid in known:
+            continue
+        team = m.get("team") or {}
+        job = team.get("job") if team.get("job") in TEAM_JOBS else "sweep"
+        what = ", ".join([TEAM_JOB_LABELS[job]] + ([team["trigger"]] if team.get("trigger") in TEAM_TRIGGERS else []))
+        alert = _add_alert(state, now, "error", f"Bot team run {rid} ({what}) {_ended(m['status'])}.")
+        told = (m["status"] == "failed" and m.get("finished")) or (m["status"] == "interrupted" and m.get("ended_reason"))
+        if not told:
+            toast.append(alert)
+    state["alerted_runs"] = sorted(failed)  # a run that is continued and then fails again is alerted again
+    return toast
+
+
+def scheduler_tick(now=None, start=None):
+    """One pass of the bot team scheduler: every 30 s from scheduler_loop; tests pass a fixed `now` and a fake `start`
+    (called like start_team_run(body, trigger=..., schedule_id=...)). Starts each enabled schedule's due job once,
+    retries a failed scheduled run once, and raises alerts for missed, late, refused and failed runs."""
+    now = _now_utc(now)
+    start = start or start_team_run
+    cfg = team_config()
+    with _team_lock, _schedule_lock:  # team starts hold _team_lock until launched, so the run list can't change under us
+        state, path, alerts = _open_schedule_state(now, cfg)
+        runs = {m["id"]: m for m in team_runs()}
+        busy = {"run": next((rid for rid, m in runs.items() if m.get("status") in RUNNING), None)}
+        save = lambda: _save_schedule_state(path, state)
+        for schedule in cfg["schedules"]:
+            try:
+                alerts += _tick_schedule(schedule, cfg, state, runs, busy, now, start, save)
+            except Exception:
+                log.exception("bot team scheduler: schedule %s was skipped this time", schedule["id"])
+        alerts += _alert_failed_runs(state, runs, now)
+        save()
+    for alert in alerts:
+        _toast_alert(alert)
+
+
+def scheduler_lock_path(cfg=None):
+    return os.path.join(os.path.dirname(schedule_state_path(cfg)), "scheduler.lock")
+
+
+def acquire_scheduler_lock(path):
+    """A non-blocking exclusive OS lock on `path`: the open file descriptor, or None if another holder has it. Two
+    dashboards share the runs folder, the demo database and the state file; only the holder may run the schedules."""
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o644)
+    try:
+        if os.name == "nt":
+            import msvcrt
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)  # the first byte; position 0, as the file was just opened
+        else:
+            import fcntl
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        os.close(fd)
+        return None
+    return fd
+
+
+def release_scheduler_lock(fd):
+    try:
+        if os.name == "nt":
+            import msvcrt
+            os.lseek(fd, 0, os.SEEK_SET)
+            msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(fd, fcntl.LOCK_UN)
+    except OSError:
+        pass
+    finally:
+        os.close(fd)
+
+
+def scheduler_loop():
+    """Started by serve() only, when team.scheduler is true; never on import or by tests. Ticks only while this process
+    holds scheduler.lock (kept for the life of the process); a second dashboard waits and takes over if the first exits."""
+    held, told = None, False
+    try:
+        while True:
+            try:
+                if held is None:
+                    path = scheduler_lock_path()
+                    held = acquire_scheduler_lock(path)
+                    if held is None and not told:
+                        log.warning("bot team scheduler: another dashboard holds %s, so this one won't run schedules",
+                                    path)
+                        told = True
+                if held is not None:
+                    scheduler_tick()
+            except Exception:
+                log.exception("bot team scheduler tick failed")
+            time.sleep(SCHEDULER_SECONDS)
+    finally:
+        if held is not None:
+            release_scheduler_lock(held)
+
+
+def _history_view(h, runs):
+    """A history entry with the run's current status in place of "started"."""
+    out = {k: h.get(k) for k in ("slot", "run_id", "trigger", "status", "at", "note")}
+    rid = out["run_id"]
+    if out["status"] == "started" and isinstance(rid, str) and rid in runs:
+        out["status"] = runs[rid].get("status")
+    return out
+
+
+def team_schedules_view(cfg, state, runs, now, local_tz=None):
+    """The schedules as the Bot team view shows them; next_due is in the PC's local time (or local_tz, for tests)."""
+    out = []
+    for s in cfg["schedules"]:
+        st = state["schedules"].get(s["id"]) or _clean_schedule_state({})
+        due = next_slot(s, now)
+        history = [_history_view(h, runs) for h in reversed(st["history"])]
+        out.append({"id": s["id"], "name": s["name"], "job": s["job"],
+                    "enabled": s["enabled"] if st["enabled"] is None else st["enabled"],
+                    "days": s["days"], "time": s["time"], "tz": s["tz"],
+                    "next_due": due.astimezone(local_tz).isoformat(timespec="seconds") if due else None,
+                    "next_due_label": _due_label(s, due, local_tz) if due else "",
+                    "last": {k: history[0][k] for k in ("slot", "run_id", "trigger", "status", "at")} if history else None,
+                    "history": history[:10]})
+    return out
+
+
+def _find_schedule(cfg, sid):
+    if not isinstance(sid, str) or not sid:
+        raise ValueError("id must be the id of a schedule")
+    found = next((s for s in cfg["schedules"] if s["id"] == sid), None)
+    if not found:
+        raise KeyError(f"schedule {sid}")
+    return found
+
+
+def team_schedule_set(body, now=None):
+    """Switch a schedule on or off from the dashboard (kept in the state file, over config.json). Switching it on counts
+    from the latest slot that has already passed and drops any pending retry, so it never fires a past slot."""
+    enabled = body.get("enabled")
+    if not isinstance(body.get("id"), str) or not body["id"]:
+        raise ValueError("id must be the id of a schedule")
+    if not isinstance(enabled, bool):
+        raise ValueError("enabled must be true or false")
+    cfg = team_config()
+    schedule = _find_schedule(cfg, body["id"])
+    now = _now_utc(now)
+    with _schedule_lock:
+        state, path, alerts = _open_schedule_state(now, cfg)
+        st = state["schedules"].setdefault(schedule["id"], _clean_schedule_state({}))
+        st["enabled"] = enabled
+        if enabled:
+            st.update(last_slot=_utc_iso(latest_slot(schedule, now) or now), last_run=None, finished_seen_at=None,
+                      gave_up_run=None)
+        _save_schedule_state(path, state)
+    for alert in alerts:
+        _toast_alert(alert)
+    return {"schedules": team_schedules_view(cfg, state, {m["id"]: m for m in team_runs()}, now)}
+
+
+def team_schedule_fire(body, now=None):
+    """"Fire now": start a schedule's job straight away (trigger manual) and record it in that schedule's history."""
+    cfg = team_config()
+    schedule = _find_schedule(cfg, body.get("id"))
+    alerts = []
+    with _team_lock:  # the same lock order as scheduler_tick: _team_lock, then _schedule_lock
+        meta = start_team_run({"job": schedule["job"]}, trigger="manual", schedule_id=schedule["id"])
+        now = _now_utc(now)
+        try:
+            with _schedule_lock:
+                state, path, alerts = _open_schedule_state(now, cfg)
+                st = state["schedules"].setdefault(schedule["id"], _clean_schedule_state({}))
+                _add_history(st, None, meta["id"], "manual", "started", now, "started from the dashboard")
+                _save_schedule_state(path, state)
+        except OSError:  # the run has started; a history line that couldn't be saved must not hide that
+            log.exception("bot team: run %s started, but its schedule history could not be saved", meta["id"])
+    for alert in alerts:
+        _toast_alert(alert)
+    return meta
+
+
+def team_alerts_ack(body):
+    """Dismiss one alert ({"id": 3}) or all of them ({"id": "all"}); returns the alerts still showing."""
+    target = body.get("id")
+    if target != "all":
+        if isinstance(target, bool) or not isinstance(target, (int, str)) or not str(target).strip().isdigit():
+            raise ValueError('id must be the number of an alert, or "all"')
+        target = int(target)
+    now = datetime.now(timezone.utc)
+    with _schedule_lock:
+        state, path, alerts = _open_schedule_state(now)
+        hits = [a for a in state["alerts"] if target == "all" or a["id"] == target]
+        if target != "all" and not hits:
+            raise KeyError(f"alert {target}")
+        for a in hits:
+            a["acked"] = True
+        _save_schedule_state(path, state)
+    for alert in alerts:
+        _toast_alert(alert)
+    return {"alerts": [a for a in reversed(state["alerts"]) if not a["acked"]]}
 
 
 # ---------------------------------------------------------------- HTTP
@@ -1835,7 +2567,10 @@ class Handler(BaseHTTPRequestHandler):
         routes = {"/api/run/start": start_run, "/api/run/message": message_run, "/api/run/stop": stop_run,
                   "/api/pause": pause, "/api/continue": resume, "/api/open": open_in_vscode, "/api/roles": save_roles,
                   "/api/settings": save_settings, "/api/queue/add": queue_add, "/api/queue/remove": queue_remove,
-                  "/api/queue/move": queue_move, "/api/team/decide": team_decide, "/api/team/reseed": team_reseed}
+                  "/api/queue/move": queue_move, "/api/team/decide": team_decide, "/api/team/reseed": team_reseed,
+                  "/api/team/schedule": team_schedule_set, "/api/team/schedule/fire": team_schedule_fire,
+                  "/api/team/alerts/ack": team_alerts_ack, "/api/team/escalations/resolve": team_resolve_escalation,
+                  "/api/team/calls/done": team_call_done}
         path = urlparse(self.path).path
         if path not in routes:
             return self.reply(404, {"error": "no such route"})
@@ -1871,6 +2606,8 @@ def serve(port=8765, open_browser=True):
     os.makedirs(RUNS, exist_ok=True)
     threading.Thread(target=usage_loop, daemon=True).start()
     threading.Thread(target=queue_loop, daemon=True).start()
+    if team_config()["scheduler"]:  # bot team schedules: started here only, never on import
+        threading.Thread(target=scheduler_loop, daemon=True).start()
     print(f"Orchestrator dashboard on {url}  (close this window or press Ctrl+C to stop)")
     if open_browser:
         webbrowser.open(url)
