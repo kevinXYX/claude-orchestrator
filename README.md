@@ -80,41 +80,52 @@ Models: `opus`, `sonnet`, `haiku`, `fable`, `inherit` (same as the main thread),
 
 ## Bot team mode (demo)
 
-A demo that shows a small team of bots working a fictional loan pipeline, with a person approving every message. All the data is made up: invented names, `@example.com` addresses and fake `0400 000 1xx` mobiles.
+A demo that shows a small team of bots working a fictional loan pipeline, with a person approving every client message and every CRM change. All the data is made up: invented names, `@example.com` addresses and fake `0400 000 1xx` mobiles.
 
 **What it shows**
-- A Head of Staff bot runs a morning sweep and hands work to three specialist bots: `pipeline-checker`, `followup-writer` and `compliance-checker`.
-- Drafts that pass the compliance check go into an approval queue. You approve or reject each one in the dashboard.
+- A Head of Staff bot runs two jobs and hands the work to five specialist bots. The morning sweep uses `pipeline-checker`, `followup-writer`, `compliance-checker` and `call-list-writer`. The daily briefing uses `briefing-writer`.
+- Drafts that pass the compliance check go into an approval queue, and so do proposed CRM changes (stage, settlement date or documents outstanding). You approve or reject each one in the dashboard.
+- The sweep builds a call list for the call team, and the briefing gives the founder a short summary of the pipeline. Both show in the dashboard.
+- When something needs a person (a draft that fails the check twice, a guardrail refusal, a tool that fails twice), the Head of Staff raises an escalation. Only a person can resolve it.
 - The timeline lists every handoff, return, queued message, decision and send, with the time since the run started.
 - The cost of the run is shown against a budget cap.
 
 **How to run it**
-1. Open the dashboard and go to **Bot team**. Click **Run morning sweep**. It starts a headless run in `team/workspace` and creates the demo data first if there is none.
-2. Approve or reject each queued message. The Head of Staff waits for you, then sends only what you approved.
-3. **Reset demo data** in the same view, or `python cco.py team seed`, puts back the 8 fictional deals and clears the queue and the outbox. `seed` refuses while a team run is working. `python cco.py team status` shows how many messages are pending, approved, rejected and sent.
+1. Open the dashboard and go to **Bot team**. Click **Run morning sweep**. It starts a headless run in `team/workspace` and creates the demo data first if there is none. The daily briefing runs from its schedule or from the same view.
+2. Approve or reject each queued message and change. The Head of Staff waits for you, then sends or applies only what you approved.
+3. **Reset demo data** in the same view, or `python cco.py team seed`, puts back the 8 fictional deals and clears the queue, the outbox, escalations, call tasks and briefings. `seed` refuses while a team run is working. `python cco.py team status` shows how many queued actions (messages and CRM changes) are pending, approved and rejected, how many messages were sent and how many changes were applied.
 
-**Where the rules live.** Change these files and save. The next run uses the new text. There is nothing to rebuild or redeploy.
-- `team/workspace/.claude/skills/head-of-staff/SKILL.md`: the Head of Staff's steps.
+**Schedules, alerts and the daily cap.** The `team` block of config.json has two schedules, both off by default: the founder's briefing at 07:45 and the morning sweep at 08:30, Monday to Friday, Brisbane time. Switch them on in the Bot team view. While the dashboard runs, a due job starts within `grace_minutes`. A late one gets one catch-up run within `catchup_hours`, and anything older raises a "missed" alert. A run the scheduler started that fails or is interrupted is retried once after `retry_delay_seconds`, then raises an alert. Any team run that fails or is interrupted raises an alert. `daily_budget_usd` refuses new team runs once the day's team spend reaches it. Run one dashboard per orchestrator home: only the dashboard that holds `scheduler.lock` runs the schedules.
+
+**Where the rules live.** Change these files and save. There is nothing to rebuild or redeploy.
+- `team/workspace/.claude/skills/head-of-staff/SKILL.md`: the Head of Staff's steps for both jobs.
 - `team/workspace/.claude/agents/*.md`: each bot's job, tools and model.
-- `team/workspace/rules/sweep-rules.md` and `rules/message-rules.md`: when a deal needs action, and what a client message may say. The bots read these through the loan server each time they need them.
+- `team/workspace/rules/sweep-rules.md`, `message-rules.md`, `call-rules.md` and `briefing-rules.md`: when a deal needs action, what a client message may say, how to prepare a call and what the briefing covers. The bots read these through the loan server, which reads the file on every call.
+- `team/workspace/rules/guardrails.json`: the hard message limits below.
 
-**Approval is enforced by the loan server, not by prompts.** The server (`team/mcp_server.py`, backed by `team/loan_crm.py`) refuses to queue a message to anyone but the deal's contact on file, and refuses to send a message a person has not approved. No bot has a tool that approves. The compliance check works differently: the Head of Staff skill runs it before queueing, and the server only requires the draft to name the checker that passed it (`checked_by`). The skill enforces that check, not the code.
+**Approval is enforced by the loan server, not by prompts.** The server (`team/mcp_server.py`, backed by `team/loan_crm.py`) refuses to queue a message to anyone but the deal's contact on file, refuses to send a message or apply a change a person has not approved, and refuses a change if the field moved since it was proposed. No bot has a tool that approves an action or resolves an escalation. The compliance check works differently: the Head of Staff skill runs it before queueing, and the server only requires the draft to name the checker that passed it (`checked_by`). The skill enforces that check, not the code.
+
+**Code guardrails.** `queue_message` reads `team/workspace/rules/guardrails.json` on every call and refuses a message that breaks a limit, naming each one: a banned phrase (such as "guaranteed"), an SMS over 300 characters, an email over 120 words, a missing "Demo Broker" sign-off, a number that looks like an account, tax, ID or phone number, a marketing message without its opt-out text, or a second message to the same deal within 3 days. If the file is not valid JSON, nothing can be queued until it is fixed. The limits are modelled on Australian basics (Spam Act 2003) and are not legal advice.
 
 **Least privilege.** The Head of Staff can only use the loan tools and dispatch the bots. The bots get less:
 
-| Bot | Tools |
-|---|---|
-| `pipeline-checker` | `list_deals`, `get_deal`, `get_rules` |
-| `followup-writer` | `get_deal`, `get_rules` |
-| `compliance-checker` | `get_deal`, `get_rules` |
+| Bot | Model | Tools |
+|---|---|---|
+| `pipeline-checker` | sonnet | `list_deals`, `get_deal`, `get_rules` |
+| `followup-writer` | sonnet | `get_deal`, `get_rules` |
+| `compliance-checker` | sonnet | `get_deal`, `get_rules` |
+| `call-list-writer` | haiku | `get_deal`, `get_rules` |
+| `briefing-writer` | haiku | `pipeline_summary`, `list_deals`, `get_deal`, `get_rules` |
 
 No bot has a shell, file read or write access, or web access. The run itself starts with `--strict-mcp-config`, `--no-chrome` and `--tools Task,Skill`, and a deny list for `Bash`, `PowerShell`, `Write`, `Edit`, `Read`, `Glob`, `Grep`, `WebFetch` and `WebSearch`.
 
-**Budget cap.** Each run starts with `--max-budget-usd`. The default is US$2.00. Claude Code stops the run when it reaches the cap.
+**Budget caps.** Each run starts with `--max-budget-usd`. The default is US$2.00. Claude Code stops the run when it reaches the cap. All team runs together are also capped per day by `daily_budget_usd` (default US$5.00).
 
-**Outbox and data.** Nothing leaves this PC. "Send" writes a text file to the `outbox` folder next to the demo database (`~/.claude/orchestrator/team/outbox`). The database is `~/.claude/orchestrator/team/loan_demo.db`.
+**Outbox and data.** Nothing leaves this PC. "Send" writes a text file to the `outbox` folder next to the demo database (`~/.claude/orchestrator/team/outbox`). Briefings are saved in the `briefings` folder beside it. The database is `~/.claude/orchestrator/team/loan_demo.db`.
 
-**Run trace.** `python cco.py team trace <run id or run folder> [--out DIR]` writes `trace.md` (handoffs, full briefs and returns, approvals, cost) and `events.sanitized.jsonl` (the run's events with personal fields removed). A real run on fictional data, with an automated "smoke test" approver, is in `docs/sample-run/`.
+**Run trace.** `python cco.py team trace <run id or run folder> [--out DIR]` writes `trace.md` (handoffs, full briefs and returns, approvals, cost) and `events.sanitized.jsonl` (the run's events with personal fields removed). Client names, emails and mobiles are masked as the deal id, and the export refuses to write if any remain. A real run on fictional data, with an automated "smoke test" approver, is in `docs/sample-run/`.
+
+**Runbooks.** One page per bot and a handover page for the team that runs it: [docs/runbooks/README.md](docs/runbooks/README.md).
 
 Settings are in the `team` block of config.json. Every key is optional.
 
@@ -122,9 +133,16 @@ Settings are in the `team` block of config.json. Every key is optional.
 |---|---|---|
 | `head_model` | `sonnet` | Model of the Head of Staff |
 | `budget_usd` | `2.0` | Spend cap per run, in US dollars |
-| `approver_name` | `Dashboard user` | Name recorded on each approve or reject |
+| `daily_budget_usd` | `5.0` | Spend cap for all team runs started on one day |
+| `approver_name` | `Dashboard user` | Name recorded on each approval, resolved escalation and finished call |
 | `workspace` | `team/workspace` | Folder the run starts in |
 | `db` | the path above, or `CCO_TEAM_DB` | Demo database file |
+| `scheduler` | `true` | Run the schedules while the dashboard runs |
+| `schedules` | the two above, off | Each has `id`, `name`, `job` (`sweep` or `briefing`), `days`, `time`, `tz` and `enabled` |
+| `grace_minutes` | `15` | How late a scheduled run may start and still count as on time |
+| `catchup_hours` | `6` | How late a missed run may still start, once |
+| `retry_delay_seconds` | `120` | Wait before retrying a failed scheduled run |
+| `max_attempts` | `2` | Runs per scheduled slot, the first one included |
 
 ## How quality is protected
 
