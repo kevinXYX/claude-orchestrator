@@ -48,7 +48,7 @@ class TeamCliBase(unittest.TestCase):
 
     def queue(self, deal="D-101", email="alex.rivers@example.com"):
         with self.conn() as c:
-            return loan_crm.queue_message(c, RUN, deal, "email", email, "Documents needed", "Hi, please send the payslips.",
+            return loan_crm.queue_message(c, RUN, deal, "email", email, "Documents needed", "Hi, please send the payslips.\nDemo Broker",
                                           "followup-writer", "compliance-checker")
 
     def make_run(self, run_id, status, kind="team", pid=None):
@@ -169,7 +169,17 @@ class TeamStatusTest(TeamCliBase):
     def test_zero_counts_after_a_fresh_seed(self):
         self.seed()
         out = self.run_cmd("status")
-        for line in ("pending: 0", "approved: 0", "rejected: 0", "sent: 0"):
+        for line in ("pending: 0", "approved: 0", "rejected: 0", "sent: 0", "applied: 0"):
+            self.assertIn(line, out)
+
+    def test_an_applied_crm_change_is_counted_as_applied(self):
+        self.seed()
+        with self.conn() as c:
+            cid = loan_crm.propose_change(c, "r", "D-105", "stage", "conditional-approval", "Lender emailed", "p")
+            loan_crm.decide(c, cid, "approve", "Approver")
+            loan_crm.apply_change(c, cid)
+        out = self.run_cmd("status")
+        for line in ("pending: 0", "approved: 0", "sent: 0", "applied: 1"):
             self.assertIn(line, out)
 
     def test_no_database_yet_is_explained_and_not_created(self):

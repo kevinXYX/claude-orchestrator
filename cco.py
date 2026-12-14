@@ -795,7 +795,7 @@ def team_cmd(args):
         deals = len(loan_crm.list_deals(conn))
     print(f"database: {db}")
     print(f"deals: {deals}")
-    for status in ("pending", "approved", "rejected", "sent"):
+    for status in ("pending", "approved", "rejected", "sent", "applied"):
         print(f"{status}: {counts[status]}")
 
 
