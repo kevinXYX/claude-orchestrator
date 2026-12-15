@@ -12,6 +12,9 @@ the dashboard, and send_message refuses anything that has not been approved. CRM
 (propose_change, a person approves, apply_change). queue_message reads <rules dir>/guardrails.json on every call and
 refuses to queue if a rule is broken or the file is invalid (fail closed). The tool names are team/tool_names.py TOOLS.
 list_actions shows this run's actions unless all_runs is true.
+A dev request (raise_dev_request) is a third kind of action for a person to approve; the dashboard then makes the Jira
+ticket. The Head never sends, applies or waits on one, so wait_for_decision skips them and list_actions leaves them out
+unless asked for kind "dev-request".
 """
 import os
 import re
@@ -118,6 +121,10 @@ def _ids(action_ids):
 def t_wait_for_decision(action_ids, max_wait_seconds=DEFAULT_WAIT):
     def work(conn):
         ids = _ids(action_ids)
+        # a dev request is for the dashboard and a person, not for the Head: never wait on it
+        dev = loan_crm.dev_request_ids(conn, ids)
+        ignored = [i for i in ids if i in dev]
+        ids = [i for i in ids if i not in dev]
         deadline = time.monotonic() + clamp_wait(max_wait_seconds)
         while True:
             status = loan_crm.decision_status(conn, ids)
@@ -127,6 +134,9 @@ def t_wait_for_decision(action_ids, max_wait_seconds=DEFAULT_WAIT):
                 break
             time.sleep(min(POLL_SECONDS, left))
         out = {"decided": {i: s for i, s in status.items() if s != "pending"}, "pending": pending}
+        if ignored:
+            out["ignored"] = ignored
+            out["note"] = "Dev requests are not waited on: the dashboard makes the ticket once a person approves."
         if pending:
             out["hint"] = "Call wait_for_decision again for the pending ids."
         return out
@@ -141,10 +151,17 @@ def t_send_message(action_id):
 
 
 def t_list_actions(status="", kind="", all_runs=False):
-    """This run's actions, newest first (the default). all_runs=True lists every run's, for the carry-over step."""
+    """This run's actions, newest first (the default). all_runs=True lists every run's, for the carry-over step.
+
+    Dev requests are left out unless kind is "dev-request": the carry-over must never try to send one."""
     run = "" if all_runs else run_id()
-    return _call("list_actions", f"status={status or 'any'} kind={kind or 'any'}" + (" all runs" if all_runs else ""),
-                 lambda conn: {"actions": loan_crm.list_actions(conn, run_id=run, status=status or "", kind=kind or "")})
+
+    def work(conn):
+        actions = loan_crm.list_actions(conn, run_id=run, status=status or "", kind=kind or "")
+        if not kind:
+            actions = [a for a in actions if a["kind"] != loan_crm.DEV_REQUEST]
+        return {"actions": actions}
+    return _call("list_actions", f"status={status or 'any'} kind={kind or 'any'}" + (" all runs" if all_runs else ""), work)
 
 
 # the guardrails are rule "guardrails" and live in guardrails.json; every other rule is <name>.md
@@ -220,6 +237,17 @@ def t_save_call_task(deal_id, reason, talking_points, priority="normal"):
         tid = loan_crm.save_call_task(conn, run_id(), deal_id, reason, talking_points, priority)
         return {"task_id": tid, "status": "open"}
     return _call("save_call_task", f"{deal_id} {priority}", work)
+
+
+def t_raise_dev_request(title, problem, suggested_change, acceptance, rule="", deal_ids=""):
+    def work(conn):
+        row = loan_crm.raise_dev_request(conn, run_id(), title, problem, suggested_change, acceptance,
+                                         rule=rule, deal_ids=deal_ids)
+        return {"action_id": row["id"], "status": "pending",
+                "message": "Raised. A person approves it in the dashboard, which then creates the Jira ticket for "
+                           "the dev team. You do not send, apply or wait for it."}
+    # the log gets the rule and deal ids, not the free text: a refused title may be the very thing that was refused
+    return _call("raise_dev_request", f"rule={str(rule or '-')[:40]} deals={str(deal_ids or '-')[:60]}", work)
 
 
 # --- MCP tools -----------------------------------------------------------------
@@ -317,6 +345,15 @@ def save_briefing(title: str, body: str) -> dict:
 def save_call_task(deal_id: str, reason: str, talking_points: str, priority: str = "normal") -> dict:
     """Add a deal to the call list with a reason and talking points. priority is "high" or "normal". One open task per deal."""
     return t_save_call_task(deal_id, reason, talking_points, priority)
+
+
+@mcp.tool()
+def raise_dev_request(title: str, problem: str, suggested_change: str, acceptance: str,
+                      rule: str = "", deal_ids: str = "") -> dict:
+    """Use when a rule needs data or a feature the CRM doesn't have. A person approves it, then the dashboard
+    creates a Jira ticket for the dev team. Name deals by id only, never client names or contact details;
+    one request per gap. acceptance says how to test the change; rule and deal_ids ("D-101, D-104") are optional."""
+    return t_raise_dev_request(title, problem, suggested_change, acceptance, rule, deal_ids)
 
 
 if __name__ == "__main__":

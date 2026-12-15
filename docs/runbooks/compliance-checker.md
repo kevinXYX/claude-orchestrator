@@ -26,7 +26,7 @@ One line per draft, and it writes nothing:
 
 `<deal id> | PASS | <reason>` or `<deal id> | FIX | rule <n>: <quoted words>; guardrail <name>: ...`
 
-The Head of Staff queues a PASS draft with `checked_by` "compliance-checker" and the reason as `check_note`, which the approval card shows.
+The Operations Manager queues a PASS draft with `checked_by` "compliance-checker" and the reason as `check_note`, which the approval card shows.
 
 ## Guardrails that apply
 
@@ -38,7 +38,7 @@ Read the check note on each approval card before approving. Reject anything the 
 
 ## When it goes wrong and what to do
 
-- It passes a draft the server then refuses: the draft goes back for one rework, and if the server refuses it again the Head of Staff escalates (`guardrail`). Check that the message rules state that guardrail clearly.
+- It passes a draft the server then refuses: the draft goes back for one rework, and if the server refuses it again the Operations Manager escalates (`guardrail`). Check that the message rules state that guardrail clearly.
 - A draft fails twice: an escalation of kind `failed-check`.
 - It returns FIX on drafts that look fine: read its findings in the run's timeline and fix the rule wording.
 

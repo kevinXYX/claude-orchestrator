@@ -483,7 +483,7 @@ class ToolNamesTests(unittest.TestCase):
         self.assertEqual(tool_names.TOOLS, (
             "list_deals", "get_deal", "add_note", "queue_message", "wait_for_decision", "send_message",
             "list_actions", "get_rules", "escalate", "propose_change", "apply_change", "pipeline_summary",
-            "save_briefing", "save_call_task"))
+            "save_briefing", "save_call_task", "raise_dev_request"))
 
     def test_stages_constant(self):
         self.assertEqual(loan_crm.STAGES, (
@@ -923,7 +923,8 @@ class MigrationTests(unittest.TestCase):
         conn = loan_crm.connect(self.db)
         self.addCleanup(conn.close)
         cols = self.columns(conn, "actions")
-        for c in ("kind", "purpose", "field", "old_value", "new_value", "applied_at"):
+        for c in ("kind", "purpose", "field", "old_value", "new_value", "applied_at",
+                  "ticket_key", "ticket_url", "ticket_error", "ticket_at"):
             self.assertIn(c, cols)
         names = {r["name"] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         self.assertTrue({"escalations", "briefings", "call_tasks"} <= names)
@@ -1568,6 +1569,432 @@ class PipelineSummaryTests(CrmTestCase):
         self.assertEqual([r["deal_id"] for r in s["approvals_expiring_next_7_days"]], ["D-102"])
         self.assertEqual(set(s), {"by_stage", "settlements_next_7_days", "approvals_expiring_next_7_days",
                                   "activity_last_24h", "open_escalations", "open_call_tasks"})
+
+
+# --- dev requests (the bot team hands a gap to the dev team) -----------------------
+
+TICKET_COLUMNS = ("ticket_key", "ticket_url", "ticket_error", "ticket_at")
+PRIVACY = "dev tickets leave this PC: name deals by id (like D-101), never client names or contact details"
+
+
+class DevRequestTests(CrmTestCase):
+    def dev(self, run=RUN, **kw):
+        args = dict(title="Add a valuation date to deals (rule 9)",
+                    problem="Rule 9 needs the date of the lender's valuation and the CRM holds none.",
+                    suggested_change="Add a valuation_date column to deals and show it in get_deal.",
+                    acceptance="A deal can store a valuation date and list_deals returns it.",
+                    rule="rule 9", deal_ids="D-102, D-107")
+        args.update(kw)
+        return loan_crm.raise_dev_request(self.conn, run, args.pop("title"), args.pop("problem"),
+                                          args.pop("suggested_change"), args.pop("acceptance"), **args)
+
+    def refused(self, **kw):
+        with self.assertRaises(ValueError) as cm:
+            self.dev(**kw)
+        return str(cm.exception)
+
+    def count(self):
+        return self.conn.execute("SELECT COUNT(*) FROM actions").fetchone()[0]
+
+    def approved(self, **kw):
+        aid = self.dev(**kw)["id"]
+        loan_crm.decide(self.conn, aid, "approve", "Approver")
+        return aid
+
+    # a valid request
+
+    def test_a_valid_request_is_queued_as_pending(self):
+        row = self.dev()
+        self.assertEqual((row["id"], row["kind"], row["status"]), (1, "dev-request", "pending"))
+        self.assertEqual((row["channel"], row["recipient"], row["deal_id"]), ("dev", "dev team", ""))
+        self.assertEqual((row["subject"], row["purpose"], row["run_id"], row["drafted_by"]),
+                         ("Add a valuation date to deals (rule 9)", "rule 9", RUN, "head-of-staff"))
+        self.assertEqual(row["body"],
+                         "Problem:\nRule 9 needs the date of the lender's valuation and the CRM holds none.\n\n"
+                         "Suggested change:\nAdd a valuation_date column to deals and show it in get_deal.\n\n"
+                         "Acceptance:\nA deal can store a valuation date and list_deals returns it.\n\n"
+                         "Deals affected: D-102, D-107")
+        self.assertEqual(row["created_at"], self.action(1)["created_at"])
+        for c in TICKET_COLUMNS:
+            self.assertIsNone(row[c], c)
+        self.assertEqual(self.action(1)["status"], "pending")
+
+    def test_the_row_comes_back_with_the_new_columns_from_list_actions(self):
+        self.dev()
+        row = loan_crm.list_actions(self.conn, kind="dev-request")[0]
+        for c in TICKET_COLUMNS:
+            self.assertIn(c, row)
+        self.assertEqual(loan_crm.list_actions(self.conn, kind="message"), [])
+
+    def test_without_deal_ids_there_is_no_deals_line_and_rule_may_be_empty(self):
+        row = self.dev(deal_ids="", rule="")
+        self.assertNotIn("Deals affected", row["body"])
+        self.assertTrue(row["body"].endswith("Acceptance:\nA deal can store a valuation date and list_deals returns it."))
+        self.assertEqual(row["purpose"], "")
+
+    def test_deal_ids_may_be_separated_by_commas_or_spaces_and_are_tidied(self):
+        row = self.dev(deal_ids=" d-104,D-101  D-104 ,\nD-102 ")
+        self.assertTrue(row["body"].endswith("Deals affected: D-104, D-101, D-102"))
+
+    def test_text_is_stripped_and_the_title_is_one_line(self):
+        row = self.dev(title="  Add a valuation\n  date   to deals  ", problem="  p one  ")
+        self.assertEqual(row["subject"], "Add a valuation date to deals")
+        self.assertTrue(row["body"].startswith("Problem:\np one\n\nSuggested change:"))
+
+    def test_raising_logs_a_dev_request_event(self):
+        self.dev()
+        events = loan_crm.get_log(self.conn, RUN)
+        self.assertEqual([e["event"] for e in events], ["dev-request"])
+        self.assertEqual(events[0]["actor"], "head-of-staff")
+        self.assertIn("#1", events[0]["detail"])
+        self.assertIn("Add a valuation date", events[0]["detail"])
+
+    def test_the_drafter_can_be_named(self):
+        self.assertEqual(self.dev(drafted_by="someone-else")["drafted_by"], "someone-else")
+
+    # input limits
+
+    def test_title_length(self):
+        self.assertIn("title", self.refused(title="Fix"))
+        self.assertIn("8", self.refused(title="Fix"))
+        self.assertIn("120", self.refused(title="Fix"))
+        self.assertIn("title", self.refused(title="1234567"))
+        self.assertIn("title", self.refused(title="   "))
+        self.assertIn("title", self.refused(title="x" * 121))
+        self.assertEqual(self.dev(title="Add date")["id"], 1)
+        self.assertEqual(self.dev(title="x" * 120)["id"], 2)
+        self.assertEqual(self.count(), 2)
+
+    def test_problem_suggested_change_and_acceptance_must_be_filled_and_short(self):
+        for field in ("problem", "suggested_change", "acceptance"):
+            with self.subTest(field=field):
+                self.assertIn(field, self.refused(**{field: ""}))
+                self.assertIn(field, self.refused(**{field: "  \n "}))
+                self.assertIn(field, self.refused(**{field: "x" * 1001}))
+        self.assertEqual(self.dev(problem="x" * 1000, suggested_change="y" * 1000, acceptance="z" * 1000)["id"], 1)
+
+    def test_rule_is_at_most_40_characters(self):
+        self.assertIn("rule", self.refused(rule="r" * 41))
+        self.assertEqual(self.dev(rule="r" * 40)["purpose"], "r" * 40)
+
+    def test_unknown_deal_ids_are_refused(self):
+        self.assertEqual(self.refused(deal_ids="D-999"), "unknown deal D-999")
+        self.assertEqual(self.refused(deal_ids="D-101, D-999"), "unknown deal D-999")
+        self.assertEqual(self.count(), 0)
+
+    def test_at_most_ten_deal_ids(self):
+        ids = " ".join(f"D-1{n:02d}" for n in range(1, 12))  # 11 ids, the last ones unknown
+        self.assertIn("10", self.refused(deal_ids=ids))
+        self.assertNotIn("unknown", self.refused(deal_ids=ids))
+        ok = ", ".join(f"D-10{n}" for n in range(1, 9))
+        self.assertEqual(self.dev(deal_ids=ok)["id"], 1)
+
+    # privacy
+
+    def test_an_email_address_is_refused_in_any_text_field(self):
+        for field in ("title", "problem", "suggested_change", "acceptance", "rule"):
+            with self.subTest(field=field):
+                value = "someone@example.com" if field == "rule" else f"Ask someone@example.com about the {field}"
+                self.assertEqual(self.refused(**{field: value}), PRIVACY)
+        self.assertEqual(self.count(), 0)
+
+    def test_a_long_run_of_digits_is_refused_however_it_is_written(self):
+        for text in ("0412 345 678", "0412-345-678", "+61 (0)412 345 678", "12345678", "1 2 3 4 5 6 7 8",
+                     "(04) 1234-5678", "call 0400000101 now", "0412.345.678", "0412/345/678", "0412-11-22 78",
+                     "0412 345.678", "04.12.34.56.78", "2026-12-31 0412 345 678"):
+            with self.subTest(text=text):
+                self.assertEqual(self.refused(problem=f"Phone {text} for the client"), PRIVACY)
+                self.assertEqual(self.refused(acceptance=f"Phone {text}"), PRIVACY)
+
+    def test_real_dates_from_1900_to_2099_are_fine_in_three_forms(self):
+        for d in ("2026-12-31", "31-12-2026", "31/12/2026", "1/2/2027", "17.12.2026", "1999-01-02", "01-02-1900"):
+            with self.subTest(date=d):
+                row = self.dev(run=f"run-{d}", title=f"Settlement date {d} check", problem=f"It settles on {d}.")
+                self.assertEqual(row["id"], self.count())  # queued, and each run is under the cap of 3
+
+    def test_a_date_look_alike_is_still_a_number(self):
+        # not a real date, or a year outside 1900-2099: eight digits in a row, so refused
+        for d in ("2026-13-45", "31/02/2026", "31-12-2126", "2126-12-31", "1899-12-31", "31-12-1899", "20261231",
+                  "32/12/2026", "0412-11-22"):
+            with self.subTest(date=d):
+                self.assertEqual(self.refused(problem=f"It settles on {d}."), PRIVACY)
+        self.assertEqual(self.count(), 0)
+
+    def test_short_numbers_dates_and_deal_ids_are_fine(self):
+        row = self.dev(problem="Valuations expire after 90 days; D-102 settles on 2026-12-31 (D-101, D-104).",
+                       acceptance="Loans over 1234567 dollars are flagged for D-105.")
+        self.assertEqual(row["id"], 1)
+
+    def test_a_clients_name_is_refused_whatever_the_case_or_spacing(self):
+        for deal in loan_crm.list_deals(self.conn):
+            name = deal["client"]
+            for text in (name, name.upper(), name.lower(), name.replace(" ", "  "), name.replace(" ", "\n"),
+                         name + "'s", name + "s"):
+                with self.subTest(text=text):
+                    self.assertEqual(self.refused(problem=f"{text} needs the date"), PRIVACY)
+        self.assertEqual(self.refused(title="Add a date for Priya Nandakumar"), PRIVACY)
+        self.assertEqual(self.refused(rule="Alex Rivers"), PRIVACY)
+        self.assertEqual(self.count(), 0)
+
+    def test_a_contact_detail_on_file_is_refused(self):
+        self.assertEqual(self.refused(problem="Mail alex.rivers@example.com"), PRIVACY)
+        self.assertEqual(self.refused(problem="Ring 0400 000 101"), PRIVACY)
+        self.conn.execute("UPDATE deals SET contact_mobile = 'ext 55-A' WHERE id = 'D-101'")
+        self.conn.commit()
+        self.assertEqual(self.refused(problem="Dial EXT 55-a"), PRIVACY)
+
+    def test_the_privacy_check_is_not_triggered_by_ordinary_words(self):
+        # a first name alone is not a hit ("Grace Liu", "Tom"); a surname only counts as a whole word, plural or possessive
+        row = self.dev(problem="The lender's grace period, drivers licence checks and tomorrow's run are not an issue.")
+        self.assertEqual(row["id"], 1)
+        self.conn.execute("UPDATE deals SET client = 'Pat Lang' WHERE id = 'D-104'")  # a surname that starts a word
+        self.conn.commit()
+        for text in ("Riverside branch", "the Riverside lender", "Okaforian rules", "Language checks", "Martinez file",
+                     "a Whitfielder layout", "Liuzzo", "Langston and the Languages"):
+            with self.subTest(text=text):
+                self.assertEqual(self.dev(run=f"run-{text}", title=f"Ordinary words: {text}", problem=text)["id"],
+                                 self.count())
+
+    def test_a_surname_as_a_plural_or_possessive_is_refused_but_not_as_a_prefix(self):
+        for text in ("Okafor", "Okafors", "Okafor's", "the Okafors'", "OKAFORS", "Okafores", "the okafor-file", "Okafor!"):
+            with self.subTest(text=text):
+                self.assertEqual(self.refused(problem=f"Check {text}"), PRIVACY)
+        for text in ("Okaforian", "Okaforsx", "Riverside", "Rivers2go", "Blakeley"):
+            with self.subTest(text=text):
+                self.assertEqual(self.dev(run=f"run-{text}", title=f"Ordinary word {text}", problem=text)["id"],
+                                 self.count())
+
+    def test_a_joint_deal_gives_each_person_the_shared_surname(self):
+        # D-103 is stored as "Tom and Mia Okafor"
+        for text in ("Mia Okafor at D-103", "Tom Okafor at D-103", "mia  OKAFOR", "MIA\nokafor", "Mia-Okafor",
+                     "Tom and Mia Okafor", "The Okafors at D-103", "the Okafor's file", "Okafor", "Mrs Okafors"):
+            with self.subTest(text=text):
+                self.assertEqual(self.refused(problem=text), PRIVACY)
+
+    def test_names_written_without_spaces_are_refused(self):
+        for text in ("PriyaNandakumar", "priyanandakumar needs it", "Priya_Nandakumar", "TomAndMiaOkafor",
+                     "MiaOkafor", "see AlexRivers", "GRACELIU"):
+            with self.subTest(text=text):
+                self.assertEqual(self.refused(problem=text), PRIVACY)
+
+    def test_every_clients_surname_is_refused_at_the_start_of_a_word(self):
+        for surname in ("Rivers", "Nandakumar", "Okafor", "Blake", "Liu", "Whitfield", "Fernandes", "Martin"):
+            for text in (surname, surname.upper(), surname + "s", surname + "'s", surname + "s'",
+                         f"the {surname} family"):
+                with self.subTest(text=text):
+                    self.assertEqual(self.refused(acceptance=text), PRIVACY)
+        self.assertEqual(self.count(), 0)
+
+    def test_a_deal_id_or_a_surname_in_the_middle_of_a_word_is_fine(self):
+        row = self.dev(title="Add a date to D-103 and D-106 deals", problem="D-103 settles late; drivers, parliament "
+                       "and the Brivers file are unrelated.", deal_ids="D-103")
+        self.assertEqual(row["id"], 1)
+        self.assertTrue(row["body"].endswith("Deals affected: D-103"))
+
+    def test_people_in_a_client_field_are_split_on_and_ampersand_and_comma(self):
+        self.conn.execute("UPDATE deals SET client = 'Sam & Lee Parker' WHERE id = 'D-106'")
+        self.conn.execute("UPDATE deals SET client = 'Dana Moss, Kim Moss' WHERE id = 'D-104'")
+        self.conn.execute("UPDATE deals SET client = 'Chris, Pat AND Kay Lang' WHERE id = 'D-105'")
+        self.conn.commit()
+        for text in ("Lee Parker", "Sam Parker", "Parkers", "Dana Moss", "Kim Moss", "Moss's", "Chris Lang",
+                     "Pat Lang", "Kay Lang", "Chris and Pat Lang"):
+            with self.subTest(text=text):
+                self.assertEqual(self.refused(problem=f"{text} needs it"), PRIVACY)
+        self.assertEqual(self.dev(problem="Dana and Kim and Sam are first names only.")["id"], 1)
+
+    # duplicates and the cap
+
+    def test_a_second_request_with_the_same_title_is_refused_while_the_first_is_open(self):
+        self.dev(title="Add a valuation date to deals")
+        for title in ("Add a valuation date to deals", "ADD A  VALUATION DATE to deals", "  add a valuation\ndate to deals "):
+            with self.subTest(title=title):
+                self.assertEqual(self.refused(title=title), "a dev request with this title is already open (#1, pending)")
+        self.assertEqual(self.count(), 1)
+
+    def test_an_approved_or_sent_request_still_blocks_a_duplicate(self):
+        aid = self.approved(title="Add a valuation date to deals")
+        self.assertEqual(self.refused(title="add a valuation date to deals"),
+                         f"a dev request with this title is already open (#{aid}, approved)")
+        loan_crm.mark_ticket(self.conn, aid, "DEV-7", "https://jira.example.test/browse/DEV-7")
+        self.assertEqual(self.refused(title="Add a valuation date to deals"),
+                         f"a dev request with this title is already open (#{aid}, sent)")
+
+    def test_a_rejected_request_does_not_block_the_same_title(self):
+        first = self.dev(title="Add a valuation date to deals")["id"]
+        loan_crm.decide(self.conn, first, "reject", "Approver", "not now")
+        self.assertEqual(self.dev(title="add a valuation date to deals")["id"], first + 1)
+
+    def test_a_duplicate_from_another_run_is_refused_too(self):
+        self.dev(run="run-a", title="Add a valuation date to deals")
+        self.assertIn("already open", self.refused(run="run-b", title="Add a valuation date to deals"))
+
+    def test_at_most_three_requests_per_run(self):
+        for n in range(3):
+            self.dev(title=f"Gap number {n} in the demo CRM")
+        self.assertEqual(self.refused(title="Gap number 4 in the demo CRM"), "at most 3 dev requests per run")
+        self.assertEqual(self.count(), 3)
+        self.assertEqual(self.dev(run="run-b", title="Gap number 4 in the demo CRM")["id"], 4)  # another run
+
+    def test_a_rejected_request_still_counts_toward_the_cap(self):
+        for n in range(3):
+            aid = self.dev(title=f"Gap number {n} in the demo CRM")["id"]
+            loan_crm.decide(self.conn, aid, "reject", "Approver")
+        self.assertEqual(self.refused(title="Gap number 9 in the demo CRM"), "at most 3 dev requests per run")
+
+    def test_a_refused_request_is_not_logged(self):
+        self.refused(title="Fix")
+        self.assertEqual(loan_crm.get_log(self.conn, RUN), [])
+
+    # the approval lifecycle
+
+    def test_decide_works_unchanged_on_a_dev_request(self):
+        aid = self.dev()["id"]
+        loan_crm.decide(self.conn, aid, "approve", "Approver", "go")
+        a = self.action(aid)
+        self.assertEqual((a["status"], a["decided_by"], a["decision_note"]), ("approved", "Approver", "go"))
+        with self.assertRaises(ValueError):
+            loan_crm.decide(self.conn, aid, "reject", "Approver")
+        other = self.dev(title="A different gap in the CRM")["id"]
+        loan_crm.decide(self.conn, other, "reject", "Approver")
+        self.assertEqual(self.action(other)["status"], "rejected")
+
+    def test_mark_ticket_needs_an_approved_request_and_works_once(self):
+        aid = self.dev()["id"]
+        with self.assertRaises(ValueError) as cm:
+            loan_crm.mark_ticket(self.conn, aid, "DEV-7", "https://jira.example.test/browse/DEV-7")
+        self.assertIn("pending", str(cm.exception))
+        self.assertEqual(self.action(aid)["status"], "pending")
+        loan_crm.decide(self.conn, aid, "approve", "Approver")
+        loan_crm.mark_ticket(self.conn, aid, "DEV-7", "https://jira.example.test/browse/DEV-7")
+        a = self.action(aid)
+        self.assertEqual((a["status"], a["ticket_key"], a["ticket_url"]),
+                         ("sent", "DEV-7", "https://jira.example.test/browse/DEV-7"))
+        self.assertRegex(a["ticket_at"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d$")
+        self.assertEqual(a["sent_at"], a["ticket_at"])
+        self.assertFalse(a["ticket_error"])
+        with self.assertRaises(ValueError):
+            loan_crm.mark_ticket(self.conn, aid, "DEV-8", "https://jira.example.test/browse/DEV-8")
+        self.assertEqual(self.action(aid)["ticket_key"], "DEV-7")  # never two tickets for one request
+
+    def test_mark_ticket_refuses_rejected_unknown_and_other_kinds(self):
+        rid = self.dev()["id"]
+        loan_crm.decide(self.conn, rid, "reject", "Approver")
+        with self.assertRaises(ValueError):
+            loan_crm.mark_ticket(self.conn, rid, "DEV-7", "u")
+        mid = self.queue()
+        loan_crm.decide(self.conn, mid, "approve", "Approver")
+        with self.assertRaises(ValueError) as cm:
+            loan_crm.mark_ticket(self.conn, mid, "DEV-7", "u")
+        self.assertIn("not a dev request", str(cm.exception))
+        self.assertEqual(self.action(mid)["status"], "approved")
+        with self.assertRaises(KeyError):
+            loan_crm.mark_ticket(self.conn, 99, "DEV-7", "u")
+
+    def test_mark_ticket_needs_a_key(self):
+        aid = self.approved()
+        for key in ("", "   ", None):
+            with self.assertRaises(ValueError):
+                loan_crm.mark_ticket(self.conn, aid, key, "u")
+        self.assertEqual(self.action(aid)["status"], "approved")
+
+    def test_mark_ticket_logs_ticket_created(self):
+        aid = self.approved()
+        loan_crm.mark_ticket(self.conn, aid, "DEV-7", "https://jira.example.test/browse/DEV-7")
+        events = loan_crm.get_log(self.conn, RUN)
+        self.assertEqual([e["event"] for e in events], ["dev-request", "decided", "ticket-created"])
+        self.assertIn("DEV-7", events[-1]["detail"])
+        self.assertIn(f"#{aid}", events[-1]["detail"])
+
+    def test_mark_ticket_error_records_the_reason_and_keeps_the_status(self):
+        aid = self.approved()
+        loan_crm.mark_ticket_error(self.conn, aid, "Jira said: issuetype is invalid")
+        a = self.action(aid)
+        self.assertEqual((a["status"], a["ticket_error"], a["ticket_key"]), ("approved", "Jira said: issuetype is invalid", None))
+        loan_crm.mark_ticket_error(self.conn, aid, "x" * 500)
+        self.assertEqual(self.action(aid)["ticket_error"], "x" * 300)
+        self.assertEqual(self.action(aid)["status"], "approved")
+
+    def test_mark_ticket_error_works_only_on_dev_requests(self):
+        mid = self.queue()
+        with self.assertRaises(ValueError):
+            loan_crm.mark_ticket_error(self.conn, mid, "nope")
+        self.assertIsNone(self.action(mid)["ticket_error"])
+        with self.assertRaises(KeyError):
+            loan_crm.mark_ticket_error(self.conn, 99, "nope")
+
+    def test_mark_ticket_error_logs_ticket_failed(self):
+        aid = self.approved()
+        loan_crm.mark_ticket_error(self.conn, aid, "Jira isn't set up: add email in Tickets settings")
+        events = loan_crm.get_log(self.conn, RUN)
+        self.assertEqual(events[-1]["event"], "ticket-failed")
+        self.assertIn(f"#{aid}", events[-1]["detail"])
+
+    def test_a_failed_attempt_can_be_retried_and_success_clears_the_error(self):
+        aid = self.approved()
+        loan_crm.mark_ticket_error(self.conn, aid, "first failure")
+        loan_crm.mark_ticket_error(self.conn, aid, "second failure")
+        loan_crm.mark_ticket(self.conn, aid, "DEV-9", "https://jira.example.test/browse/DEV-9")
+        a = self.action(aid)
+        self.assertEqual((a["status"], a["ticket_key"]), ("sent", "DEV-9"))
+        self.assertFalse(a["ticket_error"])
+
+    # a dev request is never a message or a change
+
+    def test_send_message_refuses_a_dev_request(self):
+        pending = self.dev()["id"]
+        with self.assertRaises(ValueError) as cm:
+            loan_crm.send_message(self.conn, pending)
+        self.assertIn("dev request", str(cm.exception))
+        approved = self.approved(title="Another gap for the dev team")
+        with self.assertRaises(ValueError) as cm:
+            loan_crm.send_message(self.conn, approved)
+        self.assertIn("dev request", str(cm.exception))
+        self.assertEqual(self.action(approved)["status"], "approved")
+        ob = loan_crm.outbox_dir(self.db)
+        self.assertFalse(ob.exists() and any(ob.iterdir()))
+
+    def test_apply_change_refuses_a_dev_request(self):
+        pending = self.dev()["id"]
+        with self.assertRaises(ValueError) as cm:
+            loan_crm.apply_change(self.conn, pending)
+        self.assertIn("dev request", str(cm.exception))
+        approved = self.approved(title="Another gap for the dev team")
+        with self.assertRaises(ValueError) as cm:
+            loan_crm.apply_change(self.conn, approved)
+        self.assertIn("dev request", str(cm.exception))
+        self.assertEqual(self.action(approved)["status"], "approved")
+
+    def test_a_dev_request_does_not_start_a_message_cooldown(self):
+        self.dev(deal_ids="D-101")
+        self.assertEqual(self.queue(), 2)
+
+    def test_dev_request_ids_picks_out_the_dev_requests(self):
+        m = self.queue()
+        d = self.dev()["id"]
+        self.assertEqual(loan_crm.dev_request_ids(self.conn, [m, d, 99]), {d})
+        self.assertEqual(loan_crm.dev_request_ids(self.conn, []), set())
+
+    def test_a_dev_ticket_is_not_counted_as_a_sent_message(self):
+        aid = self.approved()
+        loan_crm.mark_ticket(self.conn, aid, "DEV-7", "https://jira.example.test/browse/DEV-7")
+        s = loan_crm.pipeline_summary(self.conn, today=TODAY)["activity_last_24h"]
+        self.assertEqual((s["queued"], s["sent"]), (0, 0))
+        self.assertEqual((s["approved"], s["rejected"]), (0, 0))
+
+    def test_dev_requests_are_not_counted_as_approved_or_rejected_activity(self):
+        loan_crm.decide(self.conn, self.dev()["id"], "approve", "Approver")
+        loan_crm.decide(self.conn, self.dev(title="A second gap for the dev team")["id"], "reject", "Approver")
+        zero = {"queued": 0, "approved": 0, "rejected": 0, "sent": 0, "changes_applied": 0}
+        self.assertEqual(loan_crm.pipeline_summary(self.conn, today=TODAY)["activity_last_24h"], zero)
+        m = self.queue()
+        loan_crm.decide(self.conn, m, "approve", "Approver")  # a real message still counts
+        s = loan_crm.pipeline_summary(self.conn, today=TODAY)["activity_last_24h"]
+        self.assertEqual((s["queued"], s["approved"], s["rejected"]), (1, 1, 0))
+
+    def test_old_rows_have_empty_ticket_columns(self):
+        self.queue()
+        for c in TICKET_COLUMNS:
+            self.assertIsNone(self.action(1)[c], c)
 
 
 if __name__ == "__main__":

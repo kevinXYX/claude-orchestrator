@@ -24,7 +24,7 @@ COLUMNS = (
 )
 
 PIPELINE, WRITER, COMPLIANCE, CALLER = "pipeline checker", "follow-up writer", "compliance checker", "call-list writer"
-HEAD, PERSON, SERVER = "Head of Staff", "you", "server"
+HEAD, PERSON, SERVER = "Operations Manager", "you", "server"
 TEXT_MAX = 300  # one decision's text, so a long reason does not stretch a card
 
 _ID = r"[A-Za-z][A-Za-z0-9]*-\d+"  # a deal id such as D-101
@@ -34,7 +34,7 @@ _URGENCY = re.compile(r"urgency\b", re.I)
 _DRAFT = re.compile(r"\W*DRAFT\s+\W*(" + _ID + r")\b")
 _CALL = re.compile(r"CALL\s+\W*(" + _ID + r")\W*\|(.*)$")
 _HEADER = re.compile(r"(channel|purpose|recipient|subject|body)\s*:\s*(.*)$", re.I)
-_SECTIONS = ("NEEDS ACTION", "NO ACTION", "MISSING DATA")
+_SECTIONS = ("NEEDS ACTION", "NO ACTION", "MISSING DATA", "SYSTEM GAPS")
 
 
 def _clip(text, limit=TEXT_MAX):
@@ -109,14 +109,16 @@ def _heading(line):
 
 def _parse_pipeline(text):
     """"<deal> | <client> | <stage> | rule <n>: <reason> | urgency <u> | <action>" under NEEDS ACTION; "<deal> | <reason>"
-    under NO ACTION and MISSING DATA."""
+    under NO ACTION and MISSING DATA. SYSTEM GAPS ("rule <n> | needs: ... | why: ... | deals: ...") is about the CRM,
+    not about a deal: it is read as a section so that its lines never count as another section's, and gives no
+    decisions."""
     out, section = [], None
     for line in _lines(text):
         head = _heading(line)
         if head:
             section = head
             continue
-        if section is None or "|" not in line:
+        if section in (None, "SYSTEM GAPS") or "|" not in line:
             continue
         fields = [f.strip() for f in line.split("|")]
         deal = _deal_in(fields[0])

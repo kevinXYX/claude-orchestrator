@@ -386,7 +386,7 @@ def render_trace(meta, events, timeline, actions, models, outbox):
     rows = [("Run id", f"`{meta.get('id')}`"),
             ("Started", start.strftime("%Y-%m-%d %H:%M:%S UTC") if start else str(meta.get("created") or "unknown")),
             ("Status", str(meta.get("status") or "unknown")),
-            ("Head of Staff model", str(team.get("head_model") or (meta.get("planner") or {}).get("model") or "unknown")
+            ("Operations Manager model", str(team.get("head_model") or (meta.get("planner") or {}).get("model") or "unknown")
              + (f" ({init['model']})" if isinstance(init.get("model"), str) else "")),
             ("Bots (model set in each agent file)", "; ".join(f"{n}: {m}" for n, m in models.items()) or "not available"),
             ("Budget", f"${budget:.2f}" if _num(budget) else "not recorded"),
@@ -425,7 +425,7 @@ def render_trace(meta, events, timeline, actions, models, outbox):
     returns = {i["call"]: i for i in timeline if i.get("kind") == "return" and i.get("call")}
     handoffs = [i for i in timeline if i.get("kind") == "handoff"]
     for n, h in enumerate(handoffs, 1):
-        L += [f"### {n}. Head of Staff -> {h['to']} (at {h['elapsed'] or '--:--'})" + (f": {' '.join(h['desc'].split())}" if h.get("desc") else ""), "",
+        L += [f"### {n}. Operations Manager -> {h['to']} (at {h['elapsed'] or '--:--'})" + (f": {' '.join(h['desc'].split())}" if h.get("desc") else ""), "",
               "**Brief**", "", _fence(h.get("full") or ""), ""]
         back = returns.get(h.get("call"))
         if back:

@@ -28,7 +28,7 @@ One block per deal: `DRAFT <deal id>`, then channel (email unless the brief asks
 
 The message rules, among them: 120 words per email or 300 characters per SMS, a real date instead of "ASAP", no promises of approval, rate or settlement date, no pressure wording, never ask for documents or ID numbers by email or SMS, no account, tax, ID or phone numbers, and the "Demo Broker" sign-off.
 
-When the Head of Staff queues a draft, the loan server checks `guardrails.json` in code: banned phrases, length, sign-off, ID-like numbers, the opt-out text on marketing, and one message per deal every 3 days.
+When the Operations Manager queues a draft, the loan server checks `guardrails.json` in code: banned phrases, length, sign-off, ID-like numbers, the opt-out text on marketing, and one message per deal every 3 days.
 
 ## What a person does
 
@@ -36,7 +36,7 @@ Read each draft in the approval queue, then approve it or reject it with a reaso
 
 ## When it goes wrong and what to do
 
-- A draft fails the check twice: it is not queued, and the Head of Staff escalates (`failed-check`). Read the findings, decide whether the draft or the rule is wrong, and resolve it with a note.
+- A draft fails the check twice: it is not queued, and the Operations Manager escalates (`failed-check`). Read the findings, decide whether the draft or the rule is wrong, and resolve it with a note.
 - The server refuses a reworked draft again: an escalation of kind `guardrail`.
 - A cooldown refusal is expected and is only reported.
 

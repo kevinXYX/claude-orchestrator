@@ -7,6 +7,9 @@ The action lifecycle is the demo's security control. An action is a message or a
   pending -> approved | rejected (by a person, via decide)
   approved -> sent (a message, via send_message) or applied (a change, via apply_change).
 Messages must also pass the guardrails (guardrails.json) before they can be queued at all.
+A third kind, the dev request (raise_dev_request), asks the dev team for something the CRM cannot do. A person
+approves it like the others, but no bot sends it: the dashboard creates the Jira ticket and records it with
+mark_ticket (approved -> sent) or mark_ticket_error (stays approved, so it can be retried).
 """
 import copy
 import json
@@ -31,6 +34,16 @@ MAX_DOCS = 200
 MAX_ESCALATION_REASON = 500
 MAX_BRIEFING_TITLE = 120
 MAX_BRIEFING_BODY = 6000
+
+DEV_REQUEST = "dev-request"  # the action kind (the others are 'message' and 'change')
+MIN_DEV_TITLE = 8
+MAX_DEV_TITLE = 120
+MAX_DEV_TEXT = 1000  # problem, suggested change, acceptance
+MAX_DEV_RULE = 40
+MAX_DEV_DEALS = 10
+MAX_DEV_PER_RUN = 3
+MAX_TICKET_ERROR = 300
+DEV_PRIVACY = "dev tickets leave this PC: name deals by id (like D-101), never client names or contact details"
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS deals (
@@ -70,7 +83,11 @@ CREATE TABLE IF NOT EXISTS actions (
     field TEXT,
     old_value TEXT,
     new_value TEXT,
-    applied_at TEXT
+    applied_at TEXT,
+    ticket_key TEXT,
+    ticket_url TEXT,
+    ticket_error TEXT,
+    ticket_at TEXT
 );
 CREATE TABLE IF NOT EXISTS deal_notes (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -129,6 +146,10 @@ _ACTION_COLUMNS = (
     ("old_value", "TEXT"),
     ("new_value", "TEXT"),
     ("applied_at", "TEXT"),
+    ("ticket_key", "TEXT"),
+    ("ticket_url", "TEXT"),
+    ("ticket_error", "TEXT"),
+    ("ticket_at", "TEXT"),
 )
 
 _TABLES = ("deals", "actions", "deal_notes", "log", "escalations", "briefings", "call_tasks")
@@ -586,6 +607,8 @@ def _header(value):
 def send_message(conn, action_id):
     """Write the approved message to the outbox folder and mark it sent. Refuses anything not approved by a person."""
     row = _action_row(conn, action_id)
+    if row["kind"] == DEV_REQUEST:
+        raise ValueError(f"action {action_id} is a dev request; the dashboard creates its Jira ticket")
     if row["kind"] == "change":
         raise ValueError(f"action {action_id} is a CRM change; use apply_change")
     if row["status"] != "approved":
@@ -695,6 +718,8 @@ def propose_change(conn, run_id, deal_id, field, new_value, reason, proposed_by)
 def apply_change(conn, action_id):
     """Apply an APPROVED change to its deal. Refused unless a person approved it and the field is as it was proposed."""
     row = _action_row(conn, action_id)
+    if row["kind"] == DEV_REQUEST:
+        raise ValueError(f"action {action_id} is a dev request; the dashboard creates its Jira ticket")
     if row["kind"] != "change":
         raise ValueError(f"action {action_id} is a message; use send_message")
     if row["status"] != "approved":
@@ -730,6 +755,192 @@ def apply_change(conn, action_id):
         conn.rollback()
         raise
     return {"deal_id": deal_id, "field": field, "old_value": old_value, "new_value": new_value}
+
+
+# --- dev requests ------------------------------------------------------------
+
+_EMAIL_RE = re.compile(r"[^\s@]+@[^\s@]+")
+_NUMBER_CHAIN_RE = re.compile(r"\d(?:[\s\-+()./]*\d)*")  # digits with spaces, - + ( ) . / between them
+_YMD_RE = re.compile(r"(?<!\d)((?:19|20)\d{2})-(\d{2})-(\d{2})(?!\d)")  # 2026-12-31
+_DMY_RE = re.compile(r"(?<!\d)(\d{1,2})([-/.])(\d{1,2})\2((?:19|20)\d{2})(?!\d)")  # 31-12-2026, 31/12/2026, 31.12.2026
+_PEOPLE_SPLIT_RE = re.compile(r"\s+and\s+|\s*&\s*|\s*,\s*", re.IGNORECASE)
+
+
+def _plain(text):
+    """Lower-case words only: every run of spaces, punctuation and line breaks becomes one space."""
+    return " ".join(re.sub(r"[\W_]+", " ", str(text or "").casefold()).split())
+
+
+def _mask_date(m, y, mo, d):
+    try:
+        date(int(y), int(mo), int(d))
+    except ValueError:
+        return m.group()  # not a real date: it stays, and may be a number
+    return "DATE"
+
+
+def _has_long_number(text):
+    """8 or more digits in a row, ignoring spaces, - + ( ) . / between them (a phone or account number).
+
+    A real calendar date from 1900 to 2099 (2026-12-31, 31/12/2026) is not one: a ticket may well talk about dates."""
+    text = _YMD_RE.sub(lambda m: _mask_date(m, m.group(1), m.group(2), m.group(3)), text)
+    text = _DMY_RE.sub(lambda m: _mask_date(m, m.group(4), m.group(3), m.group(1)), text)
+    return any(sum(c.isdigit() for c in m.group()) >= 8 for m in _NUMBER_CHAIN_RE.finditer(text))
+
+
+def _client_names(client):
+    """The names a client field stands for, as plain text: (full names, surnames).
+
+    "Tom and Mia Okafor" is two people. A first name with no surname of its own takes the last person's, so the
+    full names are "tom okafor" and "mia okafor" (and the whole field), and the surname is "okafor"."""
+    people = [p.split() for p in (_plain(x) for x in _PEOPLE_SPLIT_RE.split(str(client or ""))) if p]
+    if len(people) > 1 and len(people[-1]) > 1:
+        for p in people[:-1]:
+            if len(p) == 1:
+                p.append(people[-1][-1])
+    names = {" ".join(p) for p in people}
+    names.add(_plain(client))
+    surnames = {p[-1] for p in people if len(p) > 1 and len(p[-1]) >= 3}
+    return {n for n in names if n}, surnames
+
+
+def _check_dev_privacy(conn, texts):
+    """Refuse text that names a client or holds contact details: a dev ticket leaves this PC.
+
+    Checked in each text: an email address, a long number, a contact email or mobile on file, a client's full name
+    (also written without spaces, "PriyaNandakumar"), and each client's surname as a whole word or its plural or
+    possessive ("Okafor", "Okafors", "Okafor's", "Okafors'"), so "Riverside", "drivers" and "Okaforian" pass."""
+    names, surnames, details = set(), set(), set()
+    for client, email, mobile in conn.execute("SELECT client, contact_email, contact_mobile FROM deals"):
+        n, s = _client_names(client)
+        names |= n
+        surnames |= s
+        details.update(p for p in (_plain(email), _plain(mobile)) if len(p) >= 3)
+    starts = sorted({t for t in names if len(t) >= 3})
+    word_start = re.compile(r"(?<!\w)(?:" + "|".join(re.escape(t) for t in starts) + ")") if starts else None
+    # in plain text "Okafor's" is "okafor s" and "Okafors'" is "okafors", so a plural needs only "s" or "es" after it
+    whole = (re.compile(r"(?<!\w)(?:" + "|".join(re.escape(t) for t in sorted(surnames)) + r")(?:e?s)?(?!\w)")
+             if surnames else None)
+    squashed = [n.replace(" ", "") for n in names if len(n.replace(" ", "")) >= 6]
+    for text in texts:
+        if _EMAIL_RE.search(text) or _has_long_number(text):
+            raise ValueError(DEV_PRIVACY)
+        plain = _plain(text)
+        if (any(d in plain for d in details)
+                or (word_start is not None and word_start.search(plain))
+                or (whole is not None and whole.search(plain))
+                or any(n in plain.replace(" ", "") for n in squashed)):
+            raise ValueError(DEV_PRIVACY)
+
+
+def _dev_text(name, value):
+    value = ("" if value is None else str(value)).strip()
+    if not value:
+        raise ValueError(f"{name} is empty")
+    if len(value) > MAX_DEV_TEXT:
+        raise ValueError(f"{name} is too long ({len(value)} characters, maximum {MAX_DEV_TEXT})")
+    return value
+
+
+def raise_dev_request(conn, run_id, title, problem, suggested_change, acceptance, rule="", deal_ids="",
+                      drafted_by="head-of-staff"):
+    """Queue a request to the dev team as a PENDING action and return its row.
+
+    Used when a rule needs data or a feature the CRM does not have. Nothing is sent: a person approves it in the
+    dashboard, which then creates the Jira ticket (mark_ticket / mark_ticket_error record the outcome). The text
+    leaves this PC, so it may name deals by id only: no client names, emails or phone numbers.
+    """
+    title = _header(title)
+    if not MIN_DEV_TITLE <= len(title) <= MAX_DEV_TITLE:
+        raise ValueError(f"title must be {MIN_DEV_TITLE} to {MAX_DEV_TITLE} characters on one line (it is {len(title)})")
+    problem = _dev_text("problem", problem)
+    suggested_change = _dev_text("suggested_change", suggested_change)
+    acceptance = _dev_text("acceptance", acceptance)
+    rule = _header(rule)
+    if len(rule) > MAX_DEV_RULE:
+        raise ValueError(f"rule is too long ({len(rule)} characters, maximum {MAX_DEV_RULE})")
+    raw = deal_ids if isinstance(deal_ids, str) else " ".join(str(d) for d in (deal_ids or []))
+    ids = list(dict.fromkeys(d.upper() for d in re.split(r"[,\s]+", raw) if d))
+    if len(ids) > MAX_DEV_DEALS:
+        raise ValueError(f"at most {MAX_DEV_DEALS} deal ids (got {len(ids)})")
+    for d in ids:
+        if conn.execute("SELECT 1 FROM deals WHERE id = ?", (d,)).fetchone() is None:
+            raise ValueError(f"unknown deal {d}")
+    _check_dev_privacy(conn, (title, problem, suggested_change, acceptance, rule))
+    key = title.casefold()
+    for oid, subject, status in conn.execute(
+            "SELECT id, subject, status FROM actions WHERE kind = ? AND status IN ('pending', 'approved', 'sent') "
+            "ORDER BY id", (DEV_REQUEST,)).fetchall():
+        if _header(subject).casefold() == key:
+            raise ValueError(f"a dev request with this title is already open (#{oid}, {status})")
+    made = conn.execute("SELECT COUNT(*) FROM actions WHERE kind = ? AND run_id = ?",
+                        (DEV_REQUEST, run_id or "")).fetchone()[0]
+    if made >= MAX_DEV_PER_RUN:
+        raise ValueError(f"at most {MAX_DEV_PER_RUN} dev requests per run")
+    body = f"Problem:\n{problem}\n\nSuggested change:\n{suggested_change}\n\nAcceptance:\n{acceptance}"
+    if ids:
+        body += "\n\nDeals affected: " + ", ".join(ids)
+    cur = conn.execute(
+        "INSERT INTO actions (run_id, deal_id, channel, recipient, subject, body, drafted_by, checked_by, "
+        "check_note, status, created_at, kind, purpose) "
+        "VALUES (?, '', 'dev', 'dev team', ?, ?, ?, '', '', 'pending', ?, ?, ?)",
+        (run_id or "", title, body, drafted_by or "", _now(), DEV_REQUEST, rule),
+    )
+    aid = cur.lastrowid
+    _log(conn, run_id, drafted_by, "dev-request", f"#{aid} {title}" + (f" ({rule})" if rule else ""))
+    conn.commit()
+    return dict(_action_row(conn, aid))
+
+
+def dev_request_ids(conn, ids):
+    """The ids among `ids` that are dev requests (the Head never waits on, sends or applies those)."""
+    out = set()
+    for i in ids:
+        row = conn.execute("SELECT kind FROM actions WHERE id = ?", (i,)).fetchone()
+        if row is not None and row["kind"] == DEV_REQUEST:
+            out.add(i)
+    return out
+
+
+def _dev_row(conn, action_id):
+    row = _action_row(conn, action_id)
+    if row["kind"] != DEV_REQUEST:
+        raise ValueError(f"action {action_id} is not a dev request")
+    return row
+
+
+def mark_ticket(conn, action_id, key, url):
+    """Record the Jira ticket made for an APPROVED dev request that has none yet: the request becomes 'sent'."""
+    row = _dev_row(conn, action_id)
+    key, url = _header(key), _header(url)
+    if not key:
+        raise ValueError("ticket key is empty")
+    if row["status"] != "approved":
+        raise ValueError(f"action {action_id} is not approved (status: {row['status']})")
+    if row["ticket_key"]:
+        raise ValueError(f"action {action_id} already has ticket {row['ticket_key']}")
+    now = _now()
+    # claim the row so two callers cannot both record a ticket for it
+    cur = conn.execute(
+        "UPDATE actions SET ticket_key = ?, ticket_url = ?, ticket_at = ?, sent_at = ?, ticket_error = '', "
+        "status = 'sent' WHERE id = ? AND status = 'approved' AND COALESCE(ticket_key, '') = ''",
+        (key, url, now, now, action_id),
+    )
+    if cur.rowcount != 1:
+        conn.rollback()
+        current = _action_row(conn, action_id)
+        raise ValueError(f"action {action_id} is no longer waiting for a ticket (status: {current['status']})")
+    _log(conn, row["run_id"], "jira", "ticket-created", f"#{action_id} {key}")
+    conn.commit()
+
+
+def mark_ticket_error(conn, action_id, reason):
+    """Record why the Jira ticket could not be made. The request keeps its status, so it can be tried again."""
+    row = _dev_row(conn, action_id)
+    reason = _header(reason)[:MAX_TICKET_ERROR] or "the ticket was not created"
+    conn.execute("UPDATE actions SET ticket_error = ? WHERE id = ?", (reason, action_id))
+    _log(conn, row["run_id"], "jira", "ticket-failed", f"#{action_id} {reason[:120]}")
+    conn.commit()
 
 
 # --- escalations -------------------------------------------------------------
@@ -914,11 +1125,13 @@ def pipeline_summary(conn, today=None):
     since = (datetime.now() - timedelta(hours=24)).isoformat(timespec="seconds")
     activity = {
         "queued": _count(conn, "SELECT COUNT(*) FROM actions WHERE kind = 'message' AND created_at >= ?", (since,)),
+        # dev requests are left out of these counts: the briefing is about messages and CRM changes, and a ticket
+        # also gets a sent_at (mark_ticket) although nothing went out of the outbox
         "approved": _count(conn, "SELECT COUNT(*) FROM actions WHERE status IN ('approved', 'sent', 'applied') "
-                                 "AND decided_at >= ?", (since,)),
-        "rejected": _count(conn, "SELECT COUNT(*) FROM actions WHERE status = 'rejected' AND decided_at >= ?",
-                           (since,)),
-        "sent": _count(conn, "SELECT COUNT(*) FROM actions WHERE sent_at >= ?", (since,)),
+                                 "AND decided_at >= ? AND kind != 'dev-request'", (since,)),
+        "rejected": _count(conn, "SELECT COUNT(*) FROM actions WHERE status = 'rejected' AND decided_at >= ? "
+                                 "AND kind != 'dev-request'", (since,)),
+        "sent": _count(conn, "SELECT COUNT(*) FROM actions WHERE sent_at >= ? AND kind != 'dev-request'", (since,)),
         "changes_applied": _count(conn, "SELECT COUNT(*) FROM actions WHERE applied_at >= ?", (since,)),
     }
     return {

@@ -10,7 +10,7 @@ Only in the daily briefing job: the "Founder's daily briefing" schedule (07:45 M
 
 ## Model
 
-`haiku`, from the `model:` line in its agent file, which Claude Code reads. A daily briefing run cost US$0.07 in each of the two v2 test runs, as reported by Claude Code. That figure is the whole run, Head of Staff included.
+`haiku`, from the `model:` line in its agent file, which Claude Code reads. A daily briefing run cost US$0.07 in each of the two v2 test runs, as reported by Claude Code. That figure is the whole run, Operations Manager included.
 
 ## Tools it can use
 
@@ -22,7 +22,7 @@ Only in the daily briefing job: the "Founder's daily briefing" schedule (07:45 M
 
 ## What it returns or writes
 
-`TITLE:` and `BODY:`, and it writes nothing. The Head of Staff saves them unchanged with `save_briefing`, which adds a row to the database and writes `briefings/<YYYY-MM-DD>-<id>.md` next to it. The latest briefing shows in the dashboard's Bot team view.
+`TITLE:` and `BODY:`, and it writes nothing. The Operations Manager saves them unchanged with `save_briefing`, which adds a row to the database and writes `briefings/<YYYY-MM-DD>-<id>.md` next to it. The latest briefing shows in the dashboard's Bot team view.
 
 ## Guardrails that apply
 
@@ -37,7 +37,7 @@ Read the briefing and act on its "Needs a person" section: open escalations and 
 ## When it goes wrong and what to do
 
 - A number looks wrong: rule 1 says every number comes from `pipeline_summary`, so compare the briefing with `loan_crm.pipeline_summary` run on the same database. Activity counts cover the 24 hours before the call.
-- The save is refused: the Head of Staff retries once, then escalates (`tool-error`). Start a new briefing run once the cause is fixed.
+- The save is refused: the Operations Manager retries once, then escalates (`tool-error`). Start a new briefing run once the cause is fixed.
 - The run is refused at start: the daily cap or another running team run. See the handover page.
 
 ## How to change it

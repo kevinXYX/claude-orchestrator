@@ -1,10 +1,10 @@
 # Bot team demo
 
-A Head of Staff bot works a fictional loan pipeline with five specialist bots. A person approves every client message and every CRM change in the dashboard. Only approved messages are "sent", by writing them to a local outbox folder, and only approved changes are applied.
+An Operations Manager bot works a fictional loan pipeline with five specialist bots. A person approves every client message and every CRM change in the dashboard. Only approved messages are "sent", by writing them to a local outbox folder, and only approved changes are applied.
 
-The Head of Staff has two jobs:
+The Operations Manager has two jobs:
 
-- Morning pipeline sweep: pipeline check, follow-up drafts, compliance check, call list and CRM change proposals, then send or apply what a person approved.
+- Morning pipeline sweep: pipeline check, follow-up drafts, compliance check, call list and CRM change proposals, then send or apply what a person approved. If a rule needs data the CRM doesn't hold (rule 9, valuation age, needs a valuation date), the pipeline checker reports it under SYSTEM GAPS and the Operations Manager raises one dev request for it.
 - Daily briefing: the founder's briefing from the pipeline summary, saved to the dashboard.
 
 Runbooks for each bot and a handover page are in [docs/runbooks](../../docs/runbooks/README.md).
@@ -13,7 +13,7 @@ Runbooks for each bot and a handover page are in [docs/runbooks](../../docs/runb
 
 | What | File | Used by |
 |---|---|---|
-| The Head of Staff's steps | `.claude/skills/head-of-staff/SKILL.md` | Head of Staff |
+| The Operations Manager's steps | `.claude/skills/head-of-staff/SKILL.md` | Operations Manager |
 | Each bot's job, tools and model | `.claude/agents/<bot>.md` | that bot |
 | When a deal needs action | `rules/sweep-rules.md` | pipeline-checker |
 | What a client message may say | `rules/message-rules.md` | followup-writer, compliance-checker |
@@ -27,18 +27,19 @@ The bots read the rules through the loan server's `get_rules` tool, which reads 
 
 | Bot | Model | Tools |
 |---|---|---|
-| Head of Staff | `team.head_model` (sonnet) | briefs the bots; every loan tool in `team/tool_names.py` |
+| Operations Manager | `team.head_model` (sonnet) | briefs the bots; every loan tool in `team/tool_names.py` |
 | pipeline-checker | sonnet | list_deals, get_deal, get_rules |
 | followup-writer | sonnet | get_deal, get_rules |
 | compliance-checker | sonnet | get_deal, get_rules |
 | call-list-writer | haiku | get_deal, get_rules |
 | briefing-writer | haiku | pipeline_summary, list_deals, get_deal, get_rules |
 
-The specialists are read-only. Only the Head of Staff has the write tools: add_note, queue_message, send_message, escalate, propose_change, apply_change, save_briefing and save_call_task.
+The specialists are read-only. Only the Operations Manager has the write tools: add_note, queue_message, send_message, escalate, propose_change, apply_change, save_briefing, save_call_task and raise_dev_request.
 
 The loan server enforces the hard limits itself, whatever a prompt says:
 - It queues a message only to the deal's contact on file, only with a named checker, and only if it passes `guardrails.json`, including one message per deal every 3 days. If that file is not valid JSON, nothing can be queued.
 - It sends a message or applies a change only after a person approved it.
+- A dev request (`raise_dev_request`) names deals by id only: it refuses client names and contact details, a request that is already open, and a fourth request in one run. The Operations Manager never sends, applies or waits on it. A person approves it in the dashboard, and the dashboard then creates the Jira ticket.
 - No tool approves an action or resolves an escalation. A person does both in the dashboard.
 - The bots have no shell, file or web access.
 

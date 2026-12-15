@@ -1,6 +1,6 @@
 # Claude Orchestrator
 
-Makes a Claude Max plan last longer without lowering the quality bar. A planner (Opus by default) plans and decides, coders (Sonnet by default) write the code, reviewers (Opus by default) check every step, and the expensive main conversation stays small. Every role's model is yours to change.
+Makes a Claude Max plan last longer without lowering the quality bar. An Architect / Team Lead (`planner`, Opus by default) plans and decides, Mid Developers (`coder`, Sonnet by default) write the code, Code Reviewers (`reviewer`, Opus by default) check every step, and the expensive main conversation stays small. Every role's model is yours to change.
 
 ## Why it's built this way
 
@@ -36,16 +36,33 @@ python cco.py install            # --dry-run first if you want to see the change
 
 Your previous settings.json is backed up to `~/.claude/orchestrator/backups/<time>/` on every install. Open a new Claude Code session afterwards so the new agents are picked up.
 
+## Dev team roles
+
+The agents work as a small dev team. The titles below are what the dashboard and these docs call them; the agent ids, agent files, config keys and commands keep their short names.
+
+| Title | Agent | What it does | Default model |
+|---|---|---|---|
+| CTO / Head of Engineering (you) | a person | Sets the tasks, approves plans and dev requests, and merges. | none |
+| Architect / Team Lead | `planner` (the main thread) | As Architect it writes the plan: design, steps, risks and tests. As Team Lead it runs the steps and sends review fixes back. One agent holds both titles. | opus, xhigh |
+| QA Lead | `final-reviewer` | Signs off the whole change against the plan's Acceptance list. | opus, xhigh |
+| Code Reviewer | `reviewer` | Checks every step against its spec and runs its checks. | opus, xhigh |
+| Senior Developer | `senior-coder` | Takes the risky steps and the escalations. | opus, xhigh |
+| Mid Developer | `coder` | Takes the routine steps. | sonnet, xhigh |
+| Researcher | `scout` | Maps the code before planning. | sonnet, medium |
+| Design Reviewer | `design-reviewer` | Checks built screens against the design. | sonnet, xhigh |
+
+The bot team in Bot team mode (below) is a separate crew: an Operations Manager (`head-of-staff`) and five specialist bots.
+
 ## Choosing models per role
 
 | Role | Default | Agent |
 |---|---|---|
-| Planner (main thread) | opus, xhigh | the session itself |
-| Scout | sonnet, medium | `scout` |
-| Coder | sonnet, xhigh | `coder` |
-| Senior coder | opus, xhigh | `senior-coder` |
-| Step reviewer | opus, xhigh | `reviewer` |
-| Final reviewer | opus, xhigh | `final-reviewer` |
+| Architect / Team Lead (main thread) | opus, xhigh | `planner`, the session itself |
+| Researcher | sonnet, medium | `scout` |
+| Mid Developer | sonnet, xhigh | `coder` |
+| Senior Developer | opus, xhigh | `senior-coder` |
+| Code Reviewer | opus, xhigh | `reviewer` |
+| QA Lead | opus, xhigh | `final-reviewer` |
 
 Change them any of these ways; Claude Code picks up agent changes within seconds:
 
@@ -60,11 +77,11 @@ Change them any of these ways; Claude Code picks up agent changes within seconds
 - For one dashboard run: pick the planner model and effort in **New task**.
 - For one project: add a line to that project's CLAUDE.md, such as `orchestrator: senior-coder for every step`. The skill treats project rules as overriding.
 
-Models: `opus`, `sonnet`, `haiku`, `fable`, `inherit` (same as the main thread), or a full model id. Efforts: `low`, `medium`, `high`, `xhigh`, `max` (Haiku ignores effort). In VS Code sessions the planner is whatever model the session runs (`/model`); the Planner row applies to dashboard runs.
+Models: `opus`, `sonnet`, `haiku`, `fable`, `inherit` (same as the main thread), or a full model id. Efforts: `low`, `medium`, `high`, `xhigh`, `max` (Haiku ignores effort). In VS Code sessions the planner is whatever model the session runs (`/model`); the Architect / Team Lead row applies to dashboard runs.
 
 ## Daily use
 
-1. **In VS Code, as usual.** Give Claude the task. For multi-file coding work it writes a plan to `~/.claude/orchestrator/plans/<project>/`, sends coders to implement the steps, has the reviewer check each step and the final reviewer check the whole change, and reports back with test evidence.
+1. **In VS Code, as usual.** Give Claude the task. For multi-file coding work it writes a plan to `~/.claude/orchestrator/plans/<project>/`, sends Mid Developers to implement the steps, has a Code Reviewer check each step and the QA Lead check the whole change, and reports back with test evidence.
 2. **Dashboard:** double-click **Claude Orchestrator** on the desktop (or `Claude Orchestrator.cmd` in this folder, or `python cco.py ui`). It opens http://127.0.0.1:8765 in your browser. The page only works while the small dashboard window is open; it can stay minimized. Launching it again while it's running just reopens the page. `python cco.py autostart on` starts it minimized every time you sign in to Windows (`autostart off` undoes it; `uninstall` removes it too). A run that was working when the PC shut down shows as interrupted; click **Continue** to resume it from its plan file.
    - The left column lists every project you've used Claude Code in, plus every git repo under `~/source/repos` (change with `project_roots` in config.json). Sessions started in another folder (say your home folder) that worked in a repo also show up under that repo, marked "from <folder>".
    - **Board**, at the top of the project page: pick a task and see its steps as a kanban (To do, Coding, Review, Fixing, Done, Blocked). A card shows which agent has the step and its latest verdict. Click it to see every decision on that step (coder DONE/PARTIAL/BLOCKED, reviewer PASS/FIX/ESCALATE with the reason, planner notes), read from the plan's Log.
@@ -84,35 +101,45 @@ Models: `opus`, `sonnet`, `haiku`, `fable`, `inherit` (same as the main thread),
 A demo that shows a small team of bots working a fictional loan pipeline, with a person approving every client message and every CRM change. All the data is made up: invented names, `@example.com` addresses and fake `0400 000 1xx` mobiles.
 
 **What it shows**
-- A Head of Staff bot runs two jobs and hands the work to five specialist bots. The morning sweep uses `pipeline-checker`, `followup-writer`, `compliance-checker` and `call-list-writer`. The daily briefing uses `briefing-writer`.
+- An Operations Manager bot runs two jobs and hands the work to five specialist bots. The morning sweep uses `pipeline-checker`, `followup-writer`, `compliance-checker` and `call-list-writer`. The daily briefing uses `briefing-writer`.
 - Drafts that pass the compliance check go into an approval queue, and so do proposed CRM changes (stage, settlement date or documents outstanding). You approve or reject each one in the dashboard.
 - The sweep builds a call list for the call team, and the briefing gives the founder a short summary of the pipeline. Both show in the dashboard.
-- When something needs a person (a draft that fails the check twice, a guardrail refusal, a tool that fails twice), the Head of Staff raises an escalation. Only a person can resolve it.
-- The timeline lists every handoff, return, queued message, decision and send, with the time since the run started.
+- When something needs a person (a draft that fails the check twice, a guardrail refusal, a tool that fails twice), the Operations Manager raises an escalation. Only a person can resolve it.
+- When a rule needs something the CRM can't do (for example rule 9, the age of a lender's valuation, needs a valuation date the CRM doesn't hold), the Operations Manager raises a dev request. It waits under **Waiting for you** with your approval cards. See Dev requests below.
+- The timeline lists every handoff, return, queued message, decision, dev request and ticket, with the time since the run started.
 - The page is split into tabs: **Team**, **Waiting for you**, **Deal board**, **Briefing**, **Schedules**, **Timeline** and **Rules**. A strip above the tabs shows the run's status, its cost against the run cap and today's team spend against the daily cap.
-- The **Team** tab shows each bot as a card in the order the work flows, with its model, its tools, its status in the run and a one-line summary. Click a card to see that bot's decisions, its prompt file and the rule files it reads.
+- The **Team** tab shows each bot as a card in the order the work flows, with its model, its tools, its status in the run and a one-line summary. Click a card to see that bot's decisions, its prompt file and the rule files it reads. Under the two jobs, a **Hand-off to the dev team** box shows a dev request in five steps: Bot finds a gap, You approve, Jira ticket, Dev team builds it, Ready for review. The step the latest request has reached is highlighted, with a one-line status under it.
 - The **Rules** tab starts with a table of where each bot's rules live. Edit a rule file and save; the next run reads it, with nothing to redeploy. The hard limits in `rules/guardrails.json` are checked by the server in code.
-- The **Deal board** shows the latest morning sweep and puts each deal in a column by where that sweep left it (Needs action, Drafted, Checked, Waiting for you, Sent, Call list, Escalated, No action) and lists every bot's decision on it: the pipeline checker's rule, the follow-up writer's draft, the compliance checker's PASS or FIX, the Head of Staff's queue or escalation, your approval and the send.
+- The **Deal board** shows the latest morning sweep and puts each deal in a column by where that sweep left it (Needs action, Drafted, Checked, Waiting for you, Sent, Call list, Escalated, No action) and lists every bot's decision on it: the pipeline checker's rule, the follow-up writer's draft, the compliance checker's PASS or FIX, the Operations Manager's queue or escalation, your approval and the send.
 - The cost of the run is shown against a budget cap.
 
 **How to run it**
 1. Open the dashboard and go to **Bot team**. Click **Run morning sweep**. It starts a headless run in `team/workspace` and creates the demo data first if there is none. The daily briefing runs from its schedule or from the same view.
-2. Approve or reject each queued message and change. The Head of Staff waits for you, then sends or applies only what you approved.
+2. Approve or reject each queued message, change and dev request. The Operations Manager waits for you, then sends or applies only what you approved. An approved dev request is not sent or applied: the dashboard turns it into a Jira ticket.
 3. **Reset demo data** in the same view, or `python cco.py team seed`, puts back the 8 fictional deals and clears the queue, the outbox, escalations, call tasks and briefings. `seed` refuses while a team run is working. `python cco.py team status` shows how many queued actions (messages and CRM changes) are pending, approved and rejected, how many messages were sent and how many changes were applied.
+
+**Dev requests: from the bots to the dev team.** Some gaps are not a deal's fault but the CRM's. Rule 9 in `sweep-rules.md` says a lender's valuation is valid for 90 days, and the demo CRM has no valuation date, so no bot can apply it. Instead of guessing, the pipeline checker reports it once under SYSTEM GAPS, and the Operations Manager raises one dev request per gap with `raise_dev_request` (step 1a of its skill): a title, the problem, the suggested change, a test that would prove it, the rule and the deal ids. The server refuses client names and contact details (deals are named by id only), a request whose title is already open, and more than 3 requests in one run.
+1. The request appears under **Waiting for you** as a "Dev request for the dev team" card. Press **Approve and create ticket**, or **Reject**.
+2. On approval the dashboard creates a Jira ticket in the Tickets project, type Task, with the labels `<tickets label>` (the label set in Tickets settings) and `bot-team`. It also adds a label of its own that names the request, so a ticket that was created but not recorded is found again and never made twice.
+3. If Jira refuses or isn't set up, the approval stands and the card says why ("Ticket not created: ..."). Fix the settings and press **Retry**.
+4. With the Tickets switch on, the watcher picks the ticket up like any other (see below): the Architect / Team Lead, developers and reviewers work on a branch in the target repo, and when the run passes its reviews the ticket moves to In Review. The **Hand-off to the dev team** box shows each stage.
+5. Merging stays a person's job. Nothing is pushed or merged.
+
+The Operations Manager never sends, applies or waits on a dev request. A dev ticket is the one thing in this demo that leaves the PC, and only after a person approves it; it carries fictional deal ids and no client names or contact details.
 
 **Schedules, alerts and the daily cap.** The `team` block of config.json has two schedules, both off by default: the founder's briefing at 07:45 and the morning sweep at 08:30, Monday to Friday, Brisbane time. Switch them on in the Bot team view. While the dashboard runs, a due job starts within `grace_minutes`. A late one gets one catch-up run within `catchup_hours`, and anything older raises a "missed" alert. A run the scheduler started that fails or is interrupted is retried once after `retry_delay_seconds`, then raises an alert. Any team run that fails or is interrupted raises an alert. `daily_budget_usd` refuses new team runs once the day's team spend reaches it. Run one dashboard per orchestrator home: only the dashboard that holds `scheduler.lock` runs the schedules.
 
 **Where the rules live.** Change these files and save. There is nothing to rebuild or redeploy.
-- `team/workspace/.claude/skills/head-of-staff/SKILL.md`: the Head of Staff's steps for both jobs.
+- `team/workspace/.claude/skills/head-of-staff/SKILL.md`: the Operations Manager's steps for both jobs.
 - `team/workspace/.claude/agents/*.md`: each bot's job, tools and model.
-- `team/workspace/rules/sweep-rules.md`, `message-rules.md`, `call-rules.md` and `briefing-rules.md`: when a deal needs action, what a client message may say, how to prepare a call and what the briefing covers. The bots read these through the loan server, which reads the file on every call.
+- `team/workspace/rules/sweep-rules.md`, `message-rules.md`, `call-rules.md` and `briefing-rules.md`: when a deal needs action (and which rules need data the CRM lacks), what a client message may say, how to prepare a call and what the briefing covers. The bots read these through the loan server, which reads the file on every call.
 - `team/workspace/rules/guardrails.json`: the hard message limits below.
 
-**Approval is enforced by the loan server, not by prompts.** The server (`team/mcp_server.py`, backed by `team/loan_crm.py`) refuses to queue a message to anyone but the deal's contact on file, refuses to send a message or apply a change a person has not approved, and refuses a change if the field moved since it was proposed. No bot has a tool that approves an action or resolves an escalation. The compliance check works differently: the Head of Staff skill runs it before queueing, and the server only requires the draft to name the checker that passed it (`checked_by`). The skill enforces that check, not the code.
+**Approval is enforced by the loan server, not by prompts.** The server (`team/mcp_server.py`, backed by `team/loan_crm.py`) refuses to queue a message to anyone but the deal's contact on file, refuses to send a message or apply a change a person has not approved, and refuses a change if the field moved since it was proposed. It also refuses to send or apply a dev request, which only becomes a Jira ticket after a person approves it. No bot has a tool that approves an action or resolves an escalation. The compliance check works differently: the Operations Manager skill runs it before queueing, and the server only requires the draft to name the checker that passed it (`checked_by`). The skill enforces that check, not the code.
 
 **Code guardrails.** `queue_message` reads `team/workspace/rules/guardrails.json` on every call and refuses a message that breaks a limit, naming each one: a banned phrase (such as "guaranteed"), an SMS over 300 characters, an email over 120 words, a missing "Demo Broker" sign-off, a number that looks like an account, tax, ID or phone number, a marketing message without its opt-out text, or a second message to the same deal within 3 days. If the file is not valid JSON, nothing can be queued until it is fixed. The limits are modelled on Australian basics (Spam Act 2003) and are not legal advice.
 
-**Least privilege.** The Head of Staff can only use the loan tools and dispatch the bots. The bots get less:
+**Least privilege.** The Operations Manager can only use the loan tools and dispatch the bots. The bots get less:
 
 | Bot | Model | Tools |
 |---|---|---|
@@ -126,7 +153,7 @@ No bot has a shell, file read or write access, or web access. The run itself sta
 
 **Budget caps.** Each run starts with `--max-budget-usd`. The default is US$2.00. Claude Code stops the run when it reaches the cap. All team runs together are also capped per day by `daily_budget_usd` (default US$5.00).
 
-**Outbox and data.** Nothing leaves this PC. "Send" writes a text file to the `outbox` folder next to the demo database (`~/.claude/orchestrator/team/outbox`). Briefings are saved in the `briefings` folder beside it. The database is `~/.claude/orchestrator/team/loan_demo.db`.
+**Outbox and data.** Nothing leaves this PC, except a dev ticket you approve, which goes to Jira. "Send" writes a text file to the `outbox` folder next to the demo database (`~/.claude/orchestrator/team/outbox`). Briefings are saved in the `briefings` folder beside it. The database is `~/.claude/orchestrator/team/loan_demo.db`.
 
 **Run trace.** `python cco.py team trace <run id or run folder> [--out DIR]` writes `trace.md` (handoffs, full briefs and returns, approvals, cost) and `events.sanitized.jsonl` (the run's events with personal fields removed). Client names, emails and mobiles are masked as the deal id, and the export refuses to write if any remain. A real run on fictional data, with an automated "smoke test" approver, is in `docs/sample-run/`.
 
@@ -136,7 +163,7 @@ Settings are in the `team` block of config.json. Every key is optional.
 
 | Key | Default | Meaning |
 |---|---|---|
-| `head_model` | `sonnet` | Model of the Head of Staff |
+| `head_model` | `sonnet` | Model of the Operations Manager |
 | `budget_usd` | `2.0` | Spend cap per run, in US dollars |
 | `daily_budget_usd` | `5.0` | Spend cap for all team runs started on one day |
 | `approver_name` | `Dashboard user` | Name recorded on each approval, resolved escalation and finished call |
@@ -149,14 +176,16 @@ Settings are in the `team` block of config.json. Every key is optional.
 | `retry_delay_seconds` | `120` | Wait before retrying a failed scheduled run |
 | `max_attempts` | `2` | Runs per scheduled slot, the first one included |
 
-## Tickets 24/7 (Jira)
+## Tickets (Jira)
 
-The dashboard can take its work from a Jira board and run unattended. A watcher checks one Jira project every minute for tickets with the label `agent` in the To Do column. It runs each one through the normal orchestrator workflow: a planner splits it into steps, coders write them, a reviewer checks every step and a final reviewer checks the whole change. Then it moves the ticket and comments on it. Open it with **Tickets 24/7** in the header.
+The dashboard can take its work from a Jira board and run unattended. A watcher checks one Jira project every minute for tickets with the label `agent` in the To Do column. It runs each one through the normal orchestrator workflow: the Architect / Team Lead splits it into steps, Mid Developers write them, a Code Reviewer checks every step and the QA Lead checks the whole change. Then it moves the ticket and comments on it. Open it with **Tickets** in the header.
 
 **How a ticket flows**
 1. The watcher picks the oldest matching ticket that you reported (or, when `allowed_reporters` is set, one reported by an account on that list), moves it to In Progress and comments with the run id and branch.
 2. The run works in an agent copy of the target repo: a git worktree under `~/.claude/orchestrator/worktrees/`, reset to the base branch before every ticket. Your own checkout is never touched. Each run makes its own `cco/` branch there. Nothing is pushed or merged.
 3. When the run ends with every plan step done and a final review PASS, the ticket moves to In Review with a comment: steps, review verdicts, branch, time and cost. Anything else (a stop, two failures, a missing or unfinished plan) puts it under **Needs a person** with a comment saying why. It stays there until you press **Release**.
+
+**Tickets from the Bot team.** A ticket doesn't have to be typed in Jira. When you approve a Bot team dev request, the dashboard creates the ticket itself with your API token (so you are the reporter), with the label `<tickets label>` plus `bot-team`. On a standard board it lands in To Do and the watcher runs it like any other ticket. Creating it needs the site, e-mail, token and project key, but not the target repo; running it does. See "Dev requests" under Bot team mode.
 
 **What keeps it safe when nobody is watching**
 - One ticket at a time: the agent copy is one slot, and a paused or waiting ticket still holds it.
@@ -169,7 +198,7 @@ The dashboard can take its work from a Jira board and run unattended. A watcher 
 **Set it up**
 1. Make a Jira Cloud site and a project with the columns To Do, In Progress, In Review and Done.
 2. Create an API token at https://id.atlassian.com/manage-profile/security/api-tokens and save it as one line in `~/.claude/orchestrator/jira_token`.
-3. In **Tickets 24/7 > Settings**, fill in the site (`https://<name>.atlassian.net`), your Atlassian e-mail, the project key, the target repo and, if the repo needs one, a setup command for the agent copy (for example `npm ci`). Save. While the setup command runs, the view says it's setting up the agent copy and settings wait until it ends.
+3. In **Tickets > Settings**, fill in the site (`https://<name>.atlassian.net`), your Atlassian e-mail, the project key, the target repo and, if the repo needs one, a setup command for the agent copy (for example `npm ci`). Save. While the setup command runs, the view says it's setting up the agent copy and settings wait until it ends.
 4. Press **Test connection**. It signs in, finds the project and lists the moves Jira allows, without changing anything.
 5. Turn the switch on. Label a ticket `agent` and it's picked up at the next check (or press **Check now**).
 
@@ -188,7 +217,7 @@ The `tickets` block of config.json:
 
 ## Showing the dev team's real work
 
-`python cco.py showcase [--days N] [--out PATH]` writes one self-contained page that summarises what the planner, coders and reviewers did on chosen projects: tasks and steps from the plan files, agent runs by role, review verdicts and the newest tasks of each project. It reads `showcase.json` in the orchestrator home (`~/.claude/orchestrator`), never in the repo. Copy `docs/showcase.example.json` there and list your projects.
+`python cco.py showcase [--days N] [--out PATH]` writes one self-contained page that summarises what the Architect / Team Lead, developers and reviewers did on chosen projects: tasks and steps from the plan files, agent runs by role, review verdicts and the newest tasks of each project. It reads `showcase.json` in the orchestrator home (`~/.claude/orchestrator`), never in the repo. Copy `docs/showcase.example.json` there and list your projects.
 
 - `"show_titles": false` masks a project: it appears under its alias with counts and dates only, and its tasks are listed as "Task 12" with no title, file name or code.
 - `never_show` lists names that must never appear. A task title of a shown project that contains one is replaced by "(title hidden)". Before writing, the whole page is checked for those names, the masked projects' folder names, your home path and user name, drive paths and e-mail addresses. If anything matches, nothing is written.
@@ -203,19 +232,19 @@ An agent run counts for a project only when its brief names that project's plan 
 - Only the projects listed in `showcase.json` appear, under their aliases. A masked project's tasks show as "Task 1" and its steps as "Step S3", with who decided what but no text.
 - Sessions, runs, the queue, the live view and git are hidden, and project runs and other changes are refused until you turn it off.
 - Every answer the server sends is checked against the `never_show` names, the masked folder names, your home path and user name, drive paths and e-mail addresses, and anything that matches shows as "(hidden)". The check runs on the server, so the names never reach the browser.
-- The Bot team view keeps working, because its data is fictional. Home paths show as "~", and only the demo e-mail addresses (example.com) stay visible.
-- The Tickets 24/7 view keeps working too, without the Jira site address, ticket links or your e-mail. Its settings, Test connection, Release and alert buttons are off; the switch and Check now still work.
+- The Bot team view keeps working, because its data is fictional. Home paths show as "~", and only the demo e-mail addresses (example.com) stay visible. A dev ticket's key shows, but its link and the Jira address don't.
+- The Tickets view keeps working too, without the Jira site address, ticket links or your e-mail. Its settings, Test connection, Release and alert buttons are off; the switch and Check now still work.
 
 ## How quality is protected
 
-- The planner makes every judgment call: the plan, risk ratings and final sign-off. Reviews and the final gate run on Opus by default.
-- Every step gets an independent review against the plan's spec, with the tests run, and the whole change gets a final review against the Acceptance list. A step is never marked done on the coder's word.
+- The Architect / Team Lead makes every judgment call: the plan, risk ratings and final sign-off. Reviews and the final gate run on Opus by default.
+- Every step gets an independent review against the plan's spec, with the tests run, and the whole change gets a final review against the Acceptance list. A step is never marked done on the developer's word.
 - Specs are executable: every step lists concrete examples (input to expected output, edge cases included), and each one becomes a test.
-- Tests first: coders write the tests from the spec, watch them fail for the expected reason, then implement until they pass, and report both runs.
-- Cheap checks before expensive review: reviewers re-run build and tests first and send failures straight back, so Opus review time goes to code that works.
+- Tests first: developers write the tests from the spec, watch them fail for the expected reason, then implement until they pass, and report both runs.
+- Cheap checks before expensive review: Code Reviewers re-run build and tests first and send failures straight back, so Opus review time goes to code that works.
 - Project lessons: when a review catches a mistake later tasks would repeat, the planner adds one line to `~/.claude/orchestrator/lessons/<project>.md` and carries it into future plans.
-- High-risk steps go to `senior-coder`. After two failed review rounds a step escalates to `senior-coder` too.
-- Coders stop and ask (BLOCKED) instead of guessing, stay inside the files they were given, and can't commit, push or weaken tests.
+- High-risk steps go to a Senior Developer (`senior-coder`). After two failed review rounds a step escalates to a Senior Developer too.
+- Developers stop and ask (BLOCKED) instead of guessing, stay inside the files they were given, and can't commit, push or weaken tests.
 - Small changes (one or two files, about 60 lines) skip the machinery entirely.
 - Project rules in CLAUDE.md or memory override the workflow and get copied into every brief.
 
@@ -269,7 +298,7 @@ Removes the agents, skill, hook and CLAUDE.md block, and puts back the `autoComp
 - `cco.py`: install, uninstall, status, roles, report, ui, autostart, team
 - `ui_server.py`, `ui/index.html`: the dashboard (Python standard library only, listens on 127.0.0.1, every action needs the page's token)
 - `team/`: the bot team demo (loan server, fictional data, rule files); see Bot team mode above
-- `jira_client.py`, `ticket_watch.py`: the Jira client and the ticket watcher's decisions; see Tickets 24/7 above
+- `jira_client.py`, `ticket_watch.py`: the Jira client and the ticket watcher's decisions; see Tickets above
 - `run_git.py`: branch per run, and the agent copy (worktree) helpers
 - `agents/`, `skills/`, `hooks/`, `claude_md_block.md`, `config.json`: what gets installed (agent model/effort lines and the skill's Models list are filled in from the roles)
 - `tests/`: `python -m unittest discover -s tests`

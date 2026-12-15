@@ -20,12 +20,15 @@ USER_AGENT = "claude-orchestrator"
 DEFAULT_RETRY_AFTER = 60
 REASON_MAX = 200
 PARAGRAPH_MAX = 2000
+SUMMARY_MAX = 255
+LABEL_MAX = 255
 PAGE_SIZE = 50
 ISSUE_FIELDS = ("summary", "description", "status", "labels", "reporter", "created", "updated")
 
 _SITE_RE = re.compile(r"https://([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)\.atlassian\.net/?", re.ASCII | re.IGNORECASE)
 _API_BASE_RE = re.compile(r"(?i:https://api\.atlassian\.com)/ex/jira/([A-Za-z0-9-]{8,64})/?", re.ASCII)
 _KEY_RE = re.compile(r"[A-Z][A-Z0-9_]{0,19}-\d{1,9}", re.ASCII)
+_PROJECT_RE = re.compile(r"[A-Z][A-Z0-9_]{0,19}", re.ASCII)
 # A credential we don't know (the client's own are replaced exactly): "Basic" plus a base64-looking blob
 # with a digit, '+', '/' or '=' in it, so prose like "Basic authentication is disabled" survives.
 _BASIC_RE = re.compile(r"basic\s+(?=[A-Za-z0-9+/]*[0-9+/=])[A-Za-z0-9+/=]{12,}", re.IGNORECASE)
@@ -163,6 +166,13 @@ def _adf_walk(node, parts, depth):
         _adf_walk(child, parts, depth + 1)
     if block:
         _adf_newline(parts)
+
+
+def _adf_doc(paragraphs):
+    """An ADF document with one plain-text paragraph per non-empty entry, each clipped to 2000 chars."""
+    content = [{"type": "paragraph", "content": [{"type": "text", "text": str(p)[:PARAGRAPH_MAX]}]}
+               for p in paragraphs if p]
+    return {"type": "doc", "version": 1, "content": content}
 
 
 def _clip(text, n=REASON_MAX):
@@ -405,14 +415,43 @@ class JiraClient:
         """Add a plain-text comment (one ADF paragraph per entry, each clipped to 2000 chars). Returns the
         new comment id, or None when Jira's answer has none."""
         self._check_key(key)
-        content = [{"type": "paragraph", "content": [{"type": "text", "text": str(p)[:PARAGRAPH_MAX]}]}
-                   for p in paragraphs if p]
-        if not content:
+        doc = _adf_doc(paragraphs)
+        if not doc["content"]:
             raise ValueError("comment has no text")
-        data = self._request("POST", f"/rest/api/3/issue/{key}/comment",
-                             {"body": {"type": "doc", "version": 1, "content": content}}) or {}
+        data = self._request("POST", f"/rest/api/3/issue/{key}/comment", {"body": doc}) or {}
         cid = data.get("id")
         return str(cid) if cid not in (None, "") else None
+
+    def create_issue(self, project_key, summary, paragraphs, labels, issue_type="Task"):
+        """Create an issue; returns {"key", "url"}. summary is made one line and clipped to 255 chars; paragraphs become
+        the ADF description (as in comment(); none -> no description); labels must hold no spaces (repeats dropped).
+        Bad input is a ValueError before any request; an answer without a valid key is a JiraError."""
+        if not isinstance(project_key, str) or not _PROJECT_RE.fullmatch(project_key):
+            raise ValueError("invalid Jira project key")
+        summary = " ".join(str(summary or "").split())[:SUMMARY_MAX]
+        if not summary:
+            raise ValueError("the ticket has no summary")
+        issue_type = str(issue_type or "").strip()
+        if not issue_type:
+            raise ValueError("the ticket has no issue type")
+        if not isinstance(labels, (list, tuple)):
+            raise ValueError("labels must be a list")
+        clean = []
+        for label in labels:
+            if not isinstance(label, str) or not label or len(label) > LABEL_MAX or re.search(r"\s", label):
+                raise ValueError("a Jira label must be 1-255 characters with no spaces")
+            if label not in clean:
+                clean.append(label)
+        fields = {"project": {"key": project_key}, "issuetype": {"name": issue_type}, "summary": summary}
+        doc = _adf_doc(paragraphs)
+        if doc["content"]:
+            fields["description"] = doc
+        fields["labels"] = clean
+        data = self._request("POST", "/rest/api/3/issue", {"fields": fields}) or {}
+        key = data.get("key")
+        if not isinstance(key, str) or not _KEY_RE.fullmatch(key):
+            raise JiraError(None, "Jira created no ticket key")
+        return {"key": key, "url": self.browse_url(key)}
 
     def browse_url(self, key):
         return self.site + "/browse/" + urllib.parse.quote(str(key), safe="")

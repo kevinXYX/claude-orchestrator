@@ -5,14 +5,17 @@ Started by `python cco.py ui`. Listens on 127.0.0.1 only; every POST needs the p
 import base64
 import binascii
 import glob
+import hashlib
 import itertools
 import json
 import logging
 import math
 import os
+import random
 import re
 import secrets
 import shutil
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -80,12 +83,12 @@ Plan it, then execute it without waiting for approval. For decisions that would 
 Task:
 {task}"""
 
-# Bot team runs (the demo loan pipeline): a Head of Staff session with only the loan MCP tools and its specialist subagents.
+# Bot team runs (the demo loan pipeline): an Operations Manager session with only the loan MCP tools and its specialist subagents.
 TEAM_JOBS = {"sweep": "Run the morning pipeline sweep.", "briefing": "Run the daily briefing."}  # job -> its task
 TEAM_JOB_LABELS = {"sweep": "morning sweep", "briefing": "daily briefing"}
 TEAM_TRIGGERS = ("manual", "scheduled", "catch-up", "retry")
 TEAM_TASK = TEAM_JOBS["sweep"]
-TEAM_SYSTEM_PROMPT = ("You are the Head of Staff for a demo loan pipeline. Use the head-of-staff skill in this workspace "
+TEAM_SYSTEM_PROMPT = ("You are the Operations Manager for a demo loan pipeline. Use the head-of-staff skill in this workspace "
                       "and follow it exactly. All data is fictional demo data.")
 TEAM_CONTINUE_PROMPT = ("Continue the morning pipeline sweep from where it stopped. Follow the head-of-staff skill. Check "
                         "list_actions before you queue or send anything, so nothing is queued or sent twice.")
@@ -1739,7 +1742,7 @@ def write_team_mcp(run_id, db, workspace):
 
 
 def start_team_run(body, trigger="manual", schedule_id=None):
-    """A bot team run: headless Head of Staff in the team workspace, no git branch, seeded demo data if there is none.
+    """A bot team run: headless Operations Manager in the team workspace, no git branch, seeded demo data if there is none.
     body "job" picks the job (sweep, the default, or briefing). trigger and schedule_id are only ever set by the
     scheduler and "Fire now", never from a request body. Refused once today's team spend reaches the daily cap."""
     job = body.get("job") or "sweep"
@@ -1812,6 +1815,7 @@ def _ts_of(o):
 
 
 TIMELINE_KEYS = ("ts", "clock", "elapsed", "kind", "who", "to", "text")  # every item has these; detail adds more
+DEV_LOG_EVENTS = {"dev-request": 0, "ticket-created": 2, "ticket-failed": 2}  # log events shown, and their order in a second
 
 
 def team_timeline(run_id, db=None, detail=False):
@@ -1854,7 +1858,7 @@ def team_timeline(run_id, db=None, detail=False):
         ts, parent = _ts_of(o), o.get("parent_tool_use_id")
         msg = o.get("message") if isinstance(o.get("message"), dict) else {}
         content = [c for c in msg.get("content") or [] if isinstance(c, dict)] if isinstance(msg.get("content"), list) else []
-        issuer = dispatched.get(parent, "subagent") if isinstance(parent, str) and parent else "Head of Staff"
+        issuer = dispatched.get(parent, "subagent") if isinstance(parent, str) and parent else "Operations Manager"
         if o.get("type") == "assistant":
             for c in content:
                 if c.get("type") != "tool_use":
@@ -1865,7 +1869,7 @@ def team_timeline(run_id, db=None, detail=False):
                     dispatched[c.get("id")] = to
                     desc, brief = str(inp.get("description") or "").strip(), str(inp.get("prompt") or "")
                     prompt = brief[:300]
-                    add(ts, "handoff", "Head of Staff", to, f"{desc}: {prompt}" if desc else prompt, call=c.get("id"), desc=desc, full=brief)
+                    add(ts, "handoff", "Operations Manager", to, f"{desc}: {prompt}" if desc else prompt, call=c.get("id"), desc=desc, full=brief)
                 elif name == "mcp__loan__queue_message":
                     add(ts, "queued", issuer, "approval queue", f"{inp.get('deal_id') or '?'} to {inp.get('recipient') or '?'}: {inp.get('subject') or ''}")
                 elif name == "mcp__loan__send_message":
@@ -1905,10 +1909,10 @@ def team_timeline(run_id, db=None, detail=False):
                     usage = o.get("toolUseResult") or o.get("tool_use_result")
                     tokens = usage.get("totalTokens") if isinstance(usage, dict) else None
                     shown = report[:300] + (f" ({tokens} tokens)" if isinstance(tokens, int) and not isinstance(tokens, bool) else "")
-                    add(ts, "return", dispatched[c["tool_use_id"]], "Head of Staff", shown, call=c["tool_use_id"], full=report)
+                    add(ts, "return", dispatched[c["tool_use_id"]], "Operations Manager", shown, call=c["tool_use_id"], full=report)
         elif o.get("type") == "system" and o.get("subtype") == "task_notification" and o.get("tool_use_id") in async_ids:
             report = _report_text(str(o.get("summary") or ""))
-            add(ts, "return", dispatched[o["tool_use_id"]], "Head of Staff", report[:300], call=o["tool_use_id"], full=report)
+            add(ts, "return", dispatched[o["tool_use_id"]], "Operations Manager", report[:300], call=o["tool_use_id"], full=report)
         elif o.get("type") == "result":
             cost, turns, ms, sub = o.get("total_cost_usd"), o.get("num_turns"), o.get("duration_ms"), o.get("subtype")
             num = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool)
@@ -1916,9 +1920,9 @@ def team_timeline(run_id, db=None, detail=False):
             if num(turns):
                 parts.append(f"{turns} turn{'' if turns == 1 else 's'}")
             parts.append(f"{round(ms / 1000) if num(ms) else 0} s")
-            add(ts, "result", "Head of Staff", "", ", ".join(parts) + (f" ({sub})" if isinstance(sub, str) and sub not in ("", "success") else ""))
+            add(ts, "result", "Operations Manager", "", ", ".join(parts) + (f" ({sub})" if isinstance(sub, str) and sub not in ("", "success") else ""))
 
-    # When agents run in the background, the Head of Staff's session ends in several "result" events in a row, one per
+    # When agents run in the background, the Operations Manager's session ends in several "result" events in a row, one per
     # loop segment. Show them as one: turns and time add up; the cost is the same cumulative total in each, so keep the largest.
     kept = []
     for o in events:
@@ -1935,18 +1939,9 @@ def team_timeline(run_id, db=None, detail=False):
     if os.path.exists(db):
         with closing(loan_crm.connect(db)) as conn:
             actions = loan_crm.list_actions(conn, run_id)
-        for a in sorted(actions, key=lambda a: a["id"]):
-            if not a.get("decided_at"):
-                continue
-            try:
-                ts = datetime.fromisoformat(a["decided_at"]).timestamp()
-            except ValueError:
-                continue
-            word = "Rejected" if a["status"] == "rejected" else "Approved"
-            note = (a.get("decision_note") or "").strip()
-            what = (f"change #{a['id']} ({a['deal_id']} {a.get('field')} -> {a.get('new_value') or ''})"
-                    if a.get("kind") == "change" else f"#{a['id']} ({a['deal_id']})")
-            add(ts, "decision", a.get("decided_by") or "", "", f"{word} {what}" + (f": {note}" if note else ""), action=a["id"])
+            logged = [e for e in loan_crm.get_log(conn, run_id) if e.get("event") in DEV_LOG_EVENTS]
+        for ts, _, _, args, more in sorted(_db_timeline(actions, logged), key=lambda f: f[:3]):
+            add(ts, *args, **more)
     order = sorted(range(len(rows)), key=lambda i: (rows[i][0] is not None, rows[i][0] or 0.0, i))
     out = []
     for i in order:
@@ -1955,6 +1950,55 @@ def team_timeline(run_id, db=None, detail=False):
             secs = max(0, int(ts - base))
             item["elapsed"] = f"{secs // 60:02d}:{secs % 60:02d}"
         out.append(item)
+    return out
+
+
+def _local_ts(stamp):
+    """POSIX time of a demo database stamp (local time, ISO), or None."""
+    try:
+        return datetime.fromisoformat(str(stamp)).timestamp()
+    except (TypeError, ValueError):
+        return None
+
+
+def _db_timeline(actions, logged):
+    """The timeline items the demo database adds, as (ts, order, id, add() arguments, detail fields): each decision,
+    and each dev request raised and its ticket made or failed (from the log). order puts a raise before its decision
+    and the decision before its ticket when they share a second."""
+    out, by_id = [], {a["id"]: a for a in actions}
+    for a in actions:
+        ts = _local_ts(a.get("decided_at")) if a.get("decided_at") else None
+        if ts is None:
+            continue
+        word = "Rejected" if a["status"] == "rejected" else "Approved"
+        note = (a.get("decision_note") or "").strip()
+        if a.get("kind") == "change":
+            what = f"change #{a['id']} ({a['deal_id']} {a.get('field')} -> {a.get('new_value') or ''})"
+        elif a.get("kind") == loan_crm.DEV_REQUEST:
+            what = f"dev request #{a['id']} ({a.get('subject') or ''})"
+        else:
+            what = f"#{a['id']} ({a['deal_id']})"
+        out.append((ts, 1, a["id"], ("decision", a.get("decided_by") or "", "", f"{word} {what}" + (f": {note}" if note else "")),
+                    {"action": a["id"]}))
+    for e in logged:
+        ts = _local_ts(e.get("ts"))
+        m = re.match(r"#(\d+)\s*(.*)", str(e.get("detail") or ""), re.S)
+        if ts is None or not m:
+            continue
+        aid, rest = int(m.group(1)), m.group(2).strip()
+        event = e["event"]
+        if event == "dev-request":
+            row = by_id.get(aid) or {}
+            title, rule = str(row.get("subject") or ""), str(row.get("purpose") or "")
+            text = (title + (f" ({rule})" if rule and rule.casefold() not in title.casefold() else "")) if title else rest
+            actor = e.get("actor") or ""
+            args = ("dev-request", "Operations Manager" if actor in ("", "head-of-staff") else actor, "approval queue",
+                    f"Dev request #{aid}: {text}")
+        elif event == "ticket-created":
+            args = ("ticket-created", "dashboard", "Jira", f"Ticket {rest} created for dev request #{aid}")
+        else:
+            args = ("ticket-failed", "dashboard", "Jira", f"Ticket for dev request #{aid} not created: {rest}")
+        out.append((ts, DEV_LOG_EVENTS[event], e.get("id") or 0, args, {"action": aid}))
     return out
 
 
@@ -2008,7 +2052,7 @@ def team_state(run_id=None):
         meta = runs[0] if runs else None  # all_runs is newest first
     team = (meta or {}).get("team") or {}
     db = team.get("db") or team_db(cfg)
-    actions, escalations, call_tasks, briefing = [], [], [], None
+    actions, escalations, call_tasks, briefing, dev_rows = [], [], [], None, []
     deals, mine, run_escalations, run_calls = [], [], [], []  # the deal board's rows: this run's only, closed ones too
     if os.path.exists(db):  # reading never creates the demo database
         with closing(loan_crm.connect(db)) as conn:
@@ -2021,6 +2065,7 @@ def team_state(run_id=None):
                 run_escalations = [e for e in loan_crm.list_escalations(conn, "") if e.get("run_id") == meta["id"]]
                 run_calls = [t for t in loan_crm.list_call_tasks(conn, "") if t.get("run_id") == meta["id"]]
             briefing = loan_crm.latest_briefing(conn)
+            dev_rows = loan_crm.list_actions(conn, kind=loan_crm.DEV_REQUEST)[:DEV_REQUESTS_SHOWN]
         have = {a["id"] for a in mine}
         actions = sorted(mine + [a for a in pending if a["id"] not in have], key=lambda a: a["id"], reverse=True)
         for row in actions + escalations + call_tasks:
@@ -2058,15 +2103,24 @@ def team_state(run_id=None):
                           {"id": meta["id"], "job": team.get("job") or "sweep", "running": meta.get("status") in RUNNING}
                           if meta else None, timeline, deal_cards if board_meta is meta else None,
                           actions=mine, escalations=run_escalations, briefing=briefing)
-    return {"demo": True, "run": run, "actions": actions,
-            "timeline": [{k: v for k, v in item.items() if k in TIMELINE_KEYS} for item in timeline], "board": deal_cards,
-            "board_run": board_run, "bots": bot_list,
-            "rules": team_rules(cfg["workspace"]), "outbox": str(loan_crm.outbox_dir(db)), "approver": cfg["approver_name"],
-            "schedules": team_schedules_view(cfg, sched, {m["id"]: m for m in runs}, now),
-            "alerts": [a for a in reversed(sched["alerts"]) if not a["acked"]],
-            "spend_today": daily_team_spend(runs=runs), "daily_budget": cfg["daily_budget_usd"],
-            "job": (team.get("job") or "sweep") if meta else None,  # runs from before jobs existed were sweeps
-            "escalations": escalations, "call_tasks": call_tasks, "briefing": briefing}
+    presenting = _presenting()
+    dev_requests, dev_team, tcfg = _dev_team_view(dev_rows, presenting)
+    state = {"demo": True, "run": run, "actions": actions,
+             "timeline": [{k: v for k, v in item.items() if k in TIMELINE_KEYS} for item in timeline], "board": deal_cards,
+             "board_run": board_run, "bots": bot_list,
+             "rules": team_rules(cfg["workspace"]), "outbox": str(loan_crm.outbox_dir(db)), "approver": cfg["approver_name"],
+             "schedules": team_schedules_view(cfg, sched, {m["id"]: m for m in runs}, now),
+             "alerts": [a for a in reversed(sched["alerts"]) if not a["acked"]],
+             "spend_today": daily_team_spend(runs=runs), "daily_budget": cfg["daily_budget_usd"],
+             "job": (team.get("job") or "sweep") if meta else None,  # runs from before jobs existed were sweeps
+             "escalations": escalations, "call_tasks": call_tasks, "briefing": briefing,
+             "dev_requests": dev_requests, "dev_team": dev_team}
+    if not presenting:
+        return state
+    for a in actions:  # presentation mode: no Jira address anywhere
+        if "ticket_url" in a:
+            a["ticket_url"] = ""
+    return _hide_host(state, _jira_host(tcfg))
 
 
 def _row_id(body, what):
@@ -2107,7 +2161,9 @@ def team_call_done(body):
 
 
 def team_decide(body):
-    """A person approves or rejects a pending message; the decision is stamped with the configured approver name."""
+    """A person approves or rejects a pending action; the decision is stamped with the configured approver name. An
+    approved dev request then gets its Jira ticket (team_create_dev_ticket): the answer is its row with ticket_key or
+    ticket_error, and the approval stands whatever Jira or the ticket step does."""
     aid = body.get("id")
     if isinstance(aid, bool) or not isinstance(aid, (int, str)) or not str(aid).strip().isdigit():
         raise ValueError("id must be the number of a queued message")
@@ -2120,7 +2176,15 @@ def team_decide(body):
         raise KeyError("no demo data yet")
     with closing(loan_crm.connect(db)) as conn:
         loan_crm.decide(conn, aid, body.get("decision"), cfg["approver_name"], note)
-        return dict(conn.execute("SELECT * FROM actions WHERE id = ?", (aid,)).fetchone())
+        row = dict(conn.execute("SELECT * FROM actions WHERE id = ?", (aid,)).fetchone())
+    if row.get("kind") != loan_crm.DEV_REQUEST or row["status"] != "approved":
+        return row
+    try:
+        row = team_create_dev_ticket(aid)
+    except Exception:
+        log.exception("dev request #%s was approved, but the ticket step failed", aid)
+        row = dict(row, ticket_error="Approved, but the ticket was not created (see the dashboard log). Press Retry.")
+    return _dev_ticket_answer(row)
 
 
 def team_reseed(body):
@@ -2131,6 +2195,214 @@ def team_reseed(body):
         db = team_db()
         with closing(loan_crm.connect(db)) as conn:
             return {"deals": loan_crm.seed(conn, date.today()), "db": db}
+
+
+# ---------------------------------------------------------------- bot team dev requests -> Jira tickets
+# An approved dev request becomes a Jira ticket in the Tickets project (labels: its label, bot-team and the request's
+# own cco-req-<hash>-<id>), which the ticket watcher then runs like any other. No double tickets: one creation at a time
+# (DEV_TICKET_LOCK), a sent row is never sent again, a ticket made but not yet recorded is remembered in this process
+# (DEV_TICKETS_MADE, since Jira's search can miss a ticket made seconds ago), and Jira is searched for the request's own
+# label before every create, so a ticket made just before a crash or a busy database is recorded, not made again.
+
+DEV_TICKET_LOCK = threading.Lock()
+DEV_TICKETS_MADE = {}  # label -> (key, url) of a ticket created but not recorded yet; guarded by DEV_TICKET_LOCK
+DEV_TICKET_DB_TRIES = 3  # mark_ticket / mark_ticket_error attempts while the demo database is busy
+DEV_TICKET_PAUSE = (0.05, 0.1)  # seconds between those attempts (random in this range)
+DEV_REQUESTS_SHOWN = 5
+DEV_REQUEST_FIELDS = ("id", "status", "subject", "body", "purpose", "created_at", "decided_at", "ticket_key",
+                      "ticket_url", "ticket_error")
+DEV_TICKET_FOOTER = "Demo data: fictional deals only."
+DEV_TICKET_UNEXPECTED = "the ticket could not be created: an unexpected error (details in the dashboard log)"
+
+
+def _presenting():
+    """True unless presentation mode is known to be off (a setting that can't be read counts as on)."""
+    return presentation_state() is not False
+
+
+def _jira_host(tcfg):
+    return (urlparse(tcfg["site"]).hostname or "").lower() if tcfg.get("site") else ""
+
+
+def _dev_ticket_label(row):
+    """The request's own Jira label, cco-req-<8 hex>-<id>. Row ids restart after Reset demo data and a request raised
+    outside a run has the run id "manual", so the hash takes the run id, the row id and when it was raised."""
+    seed = f"{row.get('run_id') or ''}:{int(row['id'])}:{row.get('created_at') or ''}"
+    return f"cco-req-{hashlib.sha1(seed.encode('utf-8')).hexdigest()[:8]}-{int(row['id'])}"
+
+
+def _dev_ticket_missing(tcfg, token):
+    """The Tickets settings a dev ticket still needs (the target folder is the watcher's, not needed here)."""
+    return [m for m in tickets_missing(tcfg, token) if m != "target_path"]
+
+
+def _dev_ticket_paragraphs(row, approver):
+    run = str(row.get("run_id") or "")[:8] or "unknown"
+    day = str(row.get("decided_at") or "")[:10] or date.today().isoformat()
+    head = (f"Raised by the Bot team's Operations Manager (run {run}), approved by {row.get('decided_by') or approver} "
+            f"on {day}.")
+    body = [p.strip() for p in re.split(r"\n[ \t]*\n", str(row.get("body") or "")) if p.strip()]
+    return [head] + body + [DEV_TICKET_FOOTER]
+
+
+def _dev_ticket_reason(text, tcfg, token):
+    """An error text fit to store and show: no token, no e-mail address, no Jira site."""
+    text = str(text or "")
+    for secret in (token, tcfg.get("email")):
+        if secret:
+            text = re.sub(re.escape(secret), "[hidden]", text, flags=re.I)
+    text = TICKET_EMAIL.sub("[hidden]", text)
+    host = _jira_host(tcfg)
+    if host:
+        text = re.sub(r"(?:https?://)?" + re.escape(host) + r"\S*", "[Jira site]", text, flags=re.I)
+    return text
+
+
+def _dev_db_retry(fn, conn, *args):
+    """fn(conn, *args), tried up to DEV_TICKET_DB_TRIES times while the demo database is busy (sqlite OperationalError);
+    the last OperationalError is raised."""
+    for attempt in range(1, DEV_TICKET_DB_TRIES + 1):
+        try:
+            return fn(conn, *args)
+        except sqlite3.OperationalError:
+            try:
+                conn.rollback()
+            except sqlite3.Error:
+                pass
+            if attempt == DEV_TICKET_DB_TRIES:
+                raise
+            time.sleep(random.uniform(*DEV_TICKET_PAUSE))
+
+
+def _dev_action(conn, aid):
+    row = conn.execute("SELECT * FROM actions WHERE id = ?", (aid,)).fetchone()
+    if row is None:
+        raise KeyError(f"no action {aid}")
+    return dict(row)
+
+
+def _dev_ticket_failed(conn, row, reason):
+    """Store why there is no ticket (the row stays approved, so Retry works) and return the row with it. When even that
+    can't be stored, the answer still carries it."""
+    try:
+        _dev_db_retry(loan_crm.mark_ticket_error, conn, row["id"], reason)
+        return _dev_action(conn, row["id"])
+    except Exception:
+        log.exception("dev request #%s: could not store why its ticket was not created", row["id"])
+        return dict(row, ticket_error=" ".join(reason.split())[:300])
+
+
+def team_create_dev_ticket(aid):
+    """Create and record the Jira ticket of an approved dev request (team_decide after an approve, and Retry). Under
+    DEV_TICKET_LOCK the row is read again: a sent row comes back as it is, with no Jira call; a pending, rejected or
+    other row is a ValueError. Any failure is stored as the row's ticket_error and the row comes back with it."""
+    cfg = team_config()
+    db = team_db(cfg)
+    if not os.path.exists(db):
+        raise KeyError("no demo data yet")
+    with DEV_TICKET_LOCK, closing(loan_crm.connect(db)) as conn:
+        row = _dev_action(conn, aid)
+        if row.get("kind") != loan_crm.DEV_REQUEST:
+            raise ValueError(f"action {aid} is not a dev request")
+        if row["status"] == "sent" or row.get("ticket_key"):
+            return row
+        if row["status"] == "pending":
+            raise ValueError(f"dev request #{aid} is still pending: approve it first")
+        if row["status"] != "approved":
+            raise ValueError(f"dev request #{aid} is {row['status']}, so it gets no ticket")
+        label = _dev_ticket_label(row)
+        if label in DEV_TICKETS_MADE:  # made by this dashboard but not recorded: record it, no Jira call
+            key, url = DEV_TICKETS_MADE[label]
+        else:
+            tcfg = tickets_config()
+            token = jira_client.read_token(cco.ORCH)[0]
+            missing = _dev_ticket_missing(tcfg, token)
+            if missing:
+                return _dev_ticket_failed(conn, row,
+                                          f"Jira isn't set up: add {', '.join(missing)} in Tickets settings")
+            reason, key, url = None, None, None
+            try:
+                client = jira_client.JiraClient(tcfg["site"], tcfg["email"], token, api_base=tcfg["api_base"] or None)
+                jql = f'project = {tcfg["project_key"]} AND labels = "{label}" ORDER BY created ASC'
+                key = next((i["key"] for i in client.search(jql, ["summary"], max_total=5)
+                            if isinstance(i, dict) and isinstance(i.get("key"), str) and TICKET_KEY.fullmatch(i["key"])),
+                           None)
+                if key:  # made before (a crash or a busy database stopped it being recorded): record that one
+                    url = client.browse_url(key)
+                else:
+                    made = client.create_issue(tcfg["project_key"], row["subject"],
+                                               _dev_ticket_paragraphs(row, cfg["approver_name"]),
+                                               list(dict.fromkeys([tcfg["label"], "bot-team", label])))
+                    key, url = made["key"], made["url"]
+                    DEV_TICKETS_MADE[label] = (key, url)
+            except jira_client.RateLimited as exc:
+                reason = f"Jira asked to wait {exc.retry_after} s (rate limit): press Retry after that"
+            except jira_client.JiraError as exc:
+                reason = f"Jira error: {exc.reason}"
+            except ValueError as exc:  # a setting JiraClient or create_issue refused; their texts hold no secrets
+                reason = f"Jira settings: {exc}"
+            except Exception:
+                log.exception("dev request #%s: the ticket could not be created", aid)
+                reason = DEV_TICKET_UNEXPECTED
+            if reason:
+                return _dev_ticket_failed(conn, row, _dev_ticket_reason(reason, tcfg, token))
+        try:
+            _dev_db_retry(loan_crm.mark_ticket, conn, aid, key, url)
+        except Exception as exc:  # the ticket exists: DEV_TICKETS_MADE (or, after a restart, the label lookup) makes
+            # Retry record it instead of making another
+            why = "the demo database was busy" if isinstance(exc, sqlite3.OperationalError) else "the request changed"
+            log.error("dev request #%s: Jira ticket %s was created but could not be recorded (%s)", aid, key, why)
+            return _dev_ticket_failed(conn, row, f"Jira ticket {key} was created, but {why}, so it is not recorded "
+                                                 f"yet. Press Retry: it finds {key} and records it.")
+        DEV_TICKETS_MADE.pop(label, None)
+        return _dev_action(conn, aid)
+
+
+def _dev_ticket_answer(row):
+    """A dev request row as a POST answers it: in presentation mode without its ticket url or any Jira address."""
+    if not _presenting():
+        return row
+    return _hide_host(dict(row, ticket_url=""), _jira_host(tickets_config()))
+
+
+def team_dev_ticket(body):
+    """POST /api/team/dev-ticket {"id"}: try again to create the Jira ticket of an approved dev request (a sent one
+    comes back as it is)."""
+    return _dev_ticket_answer(team_create_dev_ticket(_row_id(body, "a dev request")))
+
+
+def _dev_runner(t):
+    """What the ticket watcher is doing with a dev request's ticket; None while it doesn't track it."""
+    if not isinstance(t, dict):
+        return None
+    run_ids = t.get("run_ids") or []
+    meta = _ticket_run_meta(run_ids[-1]) if run_ids else None
+    cost = _number(t.get("cost")) or 0.0
+    live = _number((meta or {}).get("cost_total"))
+    if live is not None and live > cost:
+        cost = round(float(live), 4)
+    return {"state": t.get("state"), "branch": t.get("branch") or "", "cost": cost, "note": t.get("note") or "",
+            "run_status": meta.get("status") if meta else None}
+
+
+def _dev_team_view(rows, presenting):
+    """(dev_requests, dev_team, tickets config) for team_state: the newest dev requests with their ticket's runner state,
+    and the Jira side's readiness. presenting: no ticket url and no target folder name."""
+    tcfg = tickets_config()
+    token = jira_client.read_token(cco.ORCH)[0]
+    tracked = _peek_tickets_state()["tickets"] if any(r.get("ticket_key") for r in rows) else {}
+    out = []
+    for r in rows:
+        item = {k: r.get(k) for k in DEV_REQUEST_FIELDS}
+        item["runner"] = _dev_runner(tracked.get(r["ticket_key"])) if r.get("ticket_key") else None
+        if presenting:
+            item["ticket_url"] = ""
+        out.append(item)
+    target = tcfg["target_path"]
+    team = {"jira_ready": not _dev_ticket_missing(tcfg, token), "watcher_on": bool(tcfg["enabled"]),
+            "project_key": tcfg["project_key"], "label": tcfg["label"],
+            "target": "" if presenting or not target else os.path.basename(os.path.normpath(target))}
+    return out, team, tcfg
 
 
 # ---------------------------------------------------------------- bot team schedules, retries, alerts, daily cap
@@ -2666,7 +2938,7 @@ def team_alerts_ack(body):
     return {"alerts": [a for a in reversed(state["alerts"]) if not a["acked"]]}
 
 
-# ---------------------------------------------------------------- tickets 24/7 (Jira tickets drive runs)
+# ---------------------------------------------------------------- tickets (Jira tickets drive runs)
 # The watcher (tickets_loop, started by serve()) polls one Jira project and runs each ticket labelled cfg["label"] as a
 # normal full run in the agent copy: a detached git worktree of the target repo, so the user's own checkout is never
 # touched. ticket_watch decides; this section reads run records, calls Jira and git, and carries the actions out.
@@ -3649,9 +3921,14 @@ def _hide_jira_site(view, cfg):
     view["config"].update(site="", api_base="", allowed_reporters=[], setup_command="")
     for row in view["tickets"]:
         row["url"] = ""
-    host = (urlparse(cfg["site"]).hostname or "").lower() if cfg["site"] else ""
+    return _hide_host(view, _jira_host(cfg))
+
+
+def _hide_host(obj, host):
+    """obj with every string holding `host` (any case) as present.HIDDEN and every key holding it dropped; obj itself
+    when host is empty."""
     if not host:
-        return view
+        return obj
 
     def walk(o):
         if isinstance(o, str):
@@ -3661,7 +3938,7 @@ def _hide_jira_site(view, cfg):
         if isinstance(o, (list, tuple)):
             return [walk(v) for v in o]
         return o
-    return walk(view)
+    return walk(obj)
 
 
 def _tickets_presenter():
@@ -4132,7 +4409,8 @@ class Handler(BaseHTTPRequestHandler):
                   "/api/queue/move": queue_move, "/api/team/decide": team_decide, "/api/team/reseed": team_reseed,
                   "/api/team/schedule": team_schedule_set, "/api/team/schedule/fire": team_schedule_fire,
                   "/api/team/alerts/ack": team_alerts_ack, "/api/team/escalations/resolve": team_resolve_escalation,
-                  "/api/team/calls/done": team_call_done, "/api/tickets/settings": tickets_save_settings,
+                  "/api/team/calls/done": team_call_done, "/api/team/dev-ticket": team_dev_ticket,
+                  "/api/tickets/settings": tickets_save_settings,
                   "/api/tickets/toggle": tickets_toggle, "/api/tickets/check": tickets_check,
                   "/api/tickets/test": tickets_test, "/api/tickets/release": tickets_release,
                   "/api/tickets/alerts/ack": tickets_alerts_ack}

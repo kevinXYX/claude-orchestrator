@@ -3,7 +3,7 @@ decided, and where their instructions and rules live.
 
 build() is a pure function on plain values (the agent specs, the run, the team timeline, the deal board and the run's
 database rows): no database, no network. read_agents() is the one file reader: it reads the workspace's agent files (the
-Head of Staff's skill file too) so the page shows the model, tools and rule pages as they are on disk.
+Operations Manager's skill file too) so the page shows the model, tools and rule pages as they are on disk.
 Everything here is fictional demo data.
 """
 import os
@@ -14,7 +14,7 @@ from . import deal_board
 
 HEAD = "head-of-staff"
 BOTS = (  # (id, name, jobs it takes part in); this is the order on the page
-    (HEAD, "Head of Staff", ("sweep", "briefing")),
+    (HEAD, "Operations Manager", ("sweep", "briefing")),
     ("pipeline-checker", "Pipeline checker", ("sweep",)),
     ("followup-writer", "Follow-up writer", ("sweep",)),
     ("call-list-writer", "Call-list writer", ("sweep",)),
@@ -33,6 +33,7 @@ DECISION_BOT = {deal_board.PIPELINE: "pipeline-checker", deal_board.WRITER: "fol
                 deal_board.COMPLIANCE: "compliance-checker", deal_board.CALLER: "call-list-writer", deal_board.HEAD: HEAD}
 MAX_DECISIONS = 20
 LOAN_PREFIX = "mcp__loan__"
+DEV_REQUEST = "dev-request"  # the action kind (loan_crm.DEV_REQUEST); this module reads no database, so it is spelled here
 
 _KEY = re.compile(r"([A-Za-z_-]+)\s*:\s*(.*)$")
 _DEMO_PREFIX = re.compile(r"^\s*Demo loan pipeline bot\b[^.]*\.\s*", re.I)  # only at the start of a description
@@ -82,7 +83,7 @@ def rule_files(text):
 
 def read_agents(workspace):
     """{bot id: {description, model, tools (short names), text}} from the workspace's files: .claude/agents/<id>.md for
-    the bots and the head-of-staff skill file for the Head of Staff. A missing or unreadable file has no entry; a file
+    the bots and the head-of-staff skill file for the Operations Manager. A missing or unreadable file has no entry; a file
     with no "model" line inherits ("inherit", what Claude Code does)."""
     out = {}
     if not workspace:
@@ -174,9 +175,10 @@ def _status(bot, jobs, run, flow, waiting):
     return "done" if state == "working" and not run.get("running") else state
 
 
-def _head_summary(briefed, queued, escalated):
+def _head_summary(briefed, queued, escalated, raised=0):
     parts = ([f"briefed {_n(len(briefed), 'bot')}"] if briefed else []) + (
-        [f"queued {queued} for approval"] if queued else []) + ([f"escalated {escalated}"] if escalated else [])
+        [f"queued {queued} for approval"] if queued else []) + ([f"escalated {escalated}"] if escalated else []) + (
+        [f"raised {_n(raised, 'dev request')}"] if raised else [])
     return ", ".join(parts) or "not started"
 
 
@@ -228,19 +230,23 @@ def _bot_summary(bot, status, run, pairs, saved_briefing, reported):
 def build(specs, head_model, head_tools, run, timeline, board, actions=(), escalations=(), briefing=None):
     """The bots of the page, in order, for the run being shown.
 
-    specs: read_agents() output. head_model, head_tools: what the Head of Staff's run is launched with (its model, and
+    specs: read_agents() output. head_model, head_tools: what the Operations Manager's run is launched with (its model, and
     the short names of the loan tools it may use). run: None (no run at all) or {"id", "job", "running"}. timeline: the
     run's team timeline items (kind "handoff" / "return" / "queued" ...). board: the run's deal board (deal_board.build),
-    or None when the run has none. actions, escalations: the run's own database rows, closed ones too. briefing: the
+    or None when the run has none. actions, escalations: the run's own database rows, closed ones too (dev-request rows
+    are only counted: "raised N dev requests"; they never put the Operations Manager in "waiting"). briefing: the
     latest briefing row, which counts as this run's when its run_id matches.
 
     Each bot is {id, name, job, model, tools, jobs, status, summary, decisions, prompt_file, rule_files}. status:
-    "working" = briefed and no report back yet, "done" = reported (the Head of Staff: its run ended), "waiting" = the
-    Head of Staff while a queued action waits for a person, "idle" = in this job but not reached yet, "not-in-job",
+    "working" = briefed and no report back yet, "done" = reported (the Operations Manager: its run ended), "waiting" = the
+    Operations Manager while a queued action waits for a person, "idle" = in this job but not reached yet, "not-in-job",
     "no-run". decisions: [{deal, text, verdict, rule}], at most the last 20."""
     specs = specs if isinstance(specs, dict) else {}
     timeline = [i for i in _list(timeline) if isinstance(i, dict)]
-    rows = [a for a in actions or () if isinstance(a, dict)]
+    every = [a for a in actions or () if isinstance(a, dict)]
+    # a dev request is raised, never queued: the Operations Manager does not wait on it or send it (the dashboard does)
+    dev = [a for a in every if a.get("kind") == DEV_REQUEST]
+    rows = [a for a in every if a.get("kind") != DEV_REQUEST]
     flow, briefed = _flow(timeline)
     decisions = _decisions(board)
     waiting = any(str(a.get("status") or "").strip().lower() == "pending" for a in rows)
@@ -259,7 +265,7 @@ def build(specs, head_model, head_tools, run, timeline, board, actions=(), escal
         if not listed:
             summary = ""
         elif bot == HEAD:
-            summary = _head_summary(briefed, queued, escalated)
+            summary = _head_summary(briefed, queued, escalated, len(dev))
         else:
             summary = _bot_summary(bot, status, run, pairs, saved, flow.get(bot) == "done")
         shown = _public(pairs)

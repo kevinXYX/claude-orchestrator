@@ -1,8 +1,11 @@
 """S4: the team run kind in ui_server (build_cmd, start_run, pump timestamps, timeline, /api/team*). Nothing here starts claude."""
 import contextlib
+import hashlib
 import io
 import json
 import os
+import re
+import sqlite3
 import sys
 import tempfile
 import threading
@@ -11,12 +14,14 @@ import unittest
 import urllib.error
 import urllib.request
 from datetime import date
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, REPO)
 import cco  # noqa: E402
 import ui_server  # noqa: E402
+import jira_client  # noqa: E402
+import ticket_watch  # noqa: E402
 from team import loan_crm, tool_names  # noqa: E402
 
 SID ="8706ada0-1f34-4ade-b9fa-57a4d1d6f6a2"
@@ -26,7 +31,8 @@ RUN3 = "abcdef123458"
 ALLOWED = ["mcp__loan__list_deals", "mcp__loan__get_deal", "mcp__loan__add_note", "mcp__loan__queue_message",
            "mcp__loan__wait_for_decision", "mcp__loan__send_message", "mcp__loan__list_actions", "mcp__loan__get_rules",
            "mcp__loan__escalate", "mcp__loan__propose_change", "mcp__loan__apply_change", "mcp__loan__pipeline_summary",
-           "mcp__loan__save_briefing", "mcp__loan__save_call_task", "Agent", "Task", "Skill"]
+           "mcp__loan__save_briefing", "mcp__loan__save_call_task", "mcp__loan__raise_dev_request",
+           "Agent", "Task", "Skill"]
 DISALLOWED = ["Bash", "Write", "Edit", "NotebookEdit", "WebFetch", "WebSearch", "Read", "Glob", "Grep", "PowerShell",
               "mcp__claude-in-chrome"]
 
@@ -201,7 +207,7 @@ class BuildCmdTest(TeamBase):
 
     def test_team_system_prompt_wording(self):
         self.assertEqual(ui_server.TEAM_SYSTEM_PROMPT,
-                         "You are the Head of Staff for a demo loan pipeline. Use the head-of-staff skill in this workspace "
+                         "You are the Operations Manager for a demo loan pipeline. Use the head-of-staff skill in this workspace "
                          "and follow it exactly. All data is fictional demo data.")
 
     def test_non_team_command_is_unchanged(self):
@@ -620,9 +626,9 @@ class TimelineTest(TeamBase):
         self.assertEqual([i["ts"] for i in items], [1000.0, 1062.0, 1100.5, 1190.0])
         self.assertEqual(items[0]["clock"], time.strftime("%H:%M:%S", time.localtime(1000.0)))
         handoff, back, queued, result = items
-        self.assertEqual((handoff["who"], handoff["to"]), ("Head of Staff", "pipeline-checker"))
+        self.assertEqual((handoff["who"], handoff["to"]), ("Operations Manager", "pipeline-checker"))
         self.assertEqual(handoff["text"], "Check the pipeline: " + "P" * 300)
-        self.assertEqual((back["who"], back["to"], back["text"]), ("pipeline-checker", "Head of Staff", "R" * 300))
+        self.assertEqual((back["who"], back["to"], back["text"]), ("pipeline-checker", "Operations Manager", "R" * 300))
         self.assertIn("D-101", queued["text"])
         self.assertIn("alex.rivers@example.com", queued["text"])
         self.assertIn("Documents needed", queued["text"])
@@ -644,15 +650,15 @@ class TimelineTest(TeamBase):
         self.make_run(RUN, events=events)
         items = ui_server.team_timeline(RUN)
         self.assertEqual([(i["kind"], i["who"], i["to"], i["text"]) for i in items],
-                         [("handoff", "Head of Staff", "followup-writer", "Write it"),
-                          ("return", "followup-writer", "Head of Staff", "Drafted")])
+                         [("handoff", "Operations Manager", "followup-writer", "Write it"),
+                          ("return", "followup-writer", "Operations Manager", "Drafted")])
 
     def test_elapsed_counts_from_the_first_event_even_if_it_is_not_an_item(self):
         events = [at({"type": "system", "subtype": "init", "model": "sonnet"}, 2000.0),
                   at(assistant(tool_use("t1", "mcp__loan__send_message", action_id=3)), 2005.0)]
         self.make_run(RUN, events=events)
         (item,) = ui_server.team_timeline(RUN)
-        self.assertEqual((item["kind"], item["elapsed"], item["who"]), ("sent", "00:05", "Head of Staff"))
+        self.assertEqual((item["kind"], item["elapsed"], item["who"]), ("sent", "00:05", "Operations Manager"))
         self.assertIn("3", item["text"])
 
     def test_who_is_the_subagent_when_the_event_came_from_inside_one(self):
@@ -765,13 +771,13 @@ class TimelineTest(TeamBase):
         self.make_run(RUN, events=events)
         items = ui_server.team_timeline(RUN)
         self.assertEqual([(i["kind"], i["who"], i["to"], i["text"]) for i in items], [
-            ("change proposed", "Head of Staff", "approval queue",
+            ("change proposed", "Operations Manager", "approval queue",
              "D-105 stage -> conditional-approval: Lender C emailed an approval"),
-            ("change applied", "Head of Staff", "CRM", "Applied change #5"),
-            ("escalated", "Head of Staff", "a person", "D-104 (failed-check): Failed the check twice"),
-            ("escalated", "Head of Staff", "a person", "whole run (tool-error): " + "R" * 300),
-            ("call task", "Head of Staff", "call list", "D-106 (high): Asked for a call"),
-            ("briefing saved", "Head of Staff", "founder", "Monday briefing")])
+            ("change applied", "Operations Manager", "CRM", "Applied change #5"),
+            ("escalated", "Operations Manager", "a person", "D-104 (failed-check): Failed the check twice"),
+            ("escalated", "Operations Manager", "a person", "whole run (tool-error): " + "R" * 300),
+            ("call task", "Operations Manager", "call list", "D-106 (high): Asked for a call"),
+            ("briefing saved", "Operations Manager", "founder", "Monday briefing")])
         for item in items:
             self.assertEqual(set(item), {"ts", "clock", "elapsed", "kind", "who", "to", "text"})
 
@@ -1198,6 +1204,476 @@ class TeamHttpTest(TeamBase):
         code, out = self.call("POST", "/api/team/alerts/ack", {"id": "all"})
         self.assertEqual((code, out["alerts"]), (200, []))
         self.assertEqual(self.call("GET", "/api/team")[1]["alerts"], [])
+
+
+# ---------------------------------------------------------------- dev requests -> Jira tickets
+
+JIRA_SITE = "https://example.atlassian.net"
+JIRA_HOST = "example.atlassian.net"
+JIRA_EMAIL = "owner@mailbox.test"  # not an example.com address: presentation mode must hide it
+JIRA_TOKEN = "tok-SECRET-0123456789"
+DEV_TITLE = "Add a valuation date to deals (rule 9)"
+SHOWCASE = {"title": "Demo", "projects": [{"alias": "My app", "show_titles": True, "plans": ["my-app"]}],
+            "never_show": ["Client Company Name"]}
+
+
+def strings(obj):
+    """Every str value and every dict key of a JSON value."""
+    if isinstance(obj, str):
+        yield obj
+    elif isinstance(obj, dict):
+        for k, v in obj.items():
+            yield str(k)
+            yield from strings(v)
+    elif isinstance(obj, (list, tuple)):
+        for v in obj:
+            yield from strings(v)
+
+
+class FakeDevJira:
+    """Stands in for JiraClient: records calls; search finds the tickets it made by label; `errors` maps a method name to
+    the exception it raises; `delay` slows create_issue down (for the concurrency test)."""
+
+    def __init__(self):
+        self.site = JIRA_SITE
+        self.calls = []
+        self.errors = {}
+        self.issues = []
+        self.delay = 0
+        self.lag = False  # True: search doesn't see tickets yet (Jira's search catches up a little later)
+
+    def search(self, jql, fields, max_total=50):
+        self.calls.append(("search", jql, tuple(fields), max_total))
+        if "search" in self.errors:
+            raise self.errors["search"]
+        m = re.search(r'labels = "([^"]+)"', jql)
+        if self.lag:
+            return []
+        return [{"key": i["key"]} for i in self.issues if m and m.group(1) in i["labels"]][:max_total]
+
+    def create_issue(self, project_key, summary, paragraphs, labels, issue_type="Task"):
+        self.calls.append(("create_issue", project_key, summary, list(paragraphs), list(labels), issue_type))
+        if self.delay:
+            time.sleep(self.delay)
+        if "create_issue" in self.errors:
+            raise self.errors["create_issue"]
+        key = f"{project_key}-{len(self.issues) + 1}"
+        self.issues.append({"key": key, "labels": list(labels)})
+        return {"key": key, "url": self.browse_url(key)}
+
+    def browse_url(self, key):
+        return JIRA_SITE + "/browse/" + key
+
+    def named(self, name):
+        return [c for c in self.calls if c[0] == name]
+
+
+class DevTicketBase(TeamBase):
+    def setUp(self):
+        super().setUp()
+        self.config = {"team": {"approver_name": "Test Approver"},
+                       "tickets": {"site": JIRA_SITE, "email": JIRA_EMAIL, "project_key": "DEV", "label": "agent"}}
+        self.jira = FakeDevJira()
+        self.made = MagicMock(return_value=self.jira)
+        for p in (patch.object(ui_server.jira_client, "JiraClient", self.made),
+                  patch.dict(os.environ, {"CCO_JIRA_TOKEN": JIRA_TOKEN}),
+                  patch.dict(ui_server.DEV_TICKETS_MADE, clear=True)):
+            p.start()
+            self.addCleanup(p.stop)
+        self.seed()
+
+    def raise_dev(self, run_id=RUN, title=DEV_TITLE, deal_ids="D-101 D-104"):
+        with contextlib.closing(loan_crm.connect(self.db)) as conn:
+            return loan_crm.raise_dev_request(conn, run_id, title, "Rule 9 needs a valuation date the CRM does not hold.",
+                                              "Add a valuation_date field to deals.",
+                                              "A deal shows its valuation date and the tests pass.",
+                                              rule="rule 9", deal_ids=deal_ids)["id"]
+
+    def row(self, aid):
+        with contextlib.closing(loan_crm.connect(self.db)) as conn:
+            return dict(conn.execute("SELECT * FROM actions WHERE id = ?", (aid,)).fetchone())
+
+    def label(self, aid):
+        row = self.row(aid)
+        seed = f"{row['run_id']}:{aid}:{row['created_at']}"
+        return f"cco-req-{hashlib.sha1(seed.encode()).hexdigest()[:8]}-{aid}"
+
+    def assert_no_secrets(self, obj, url_ok=True):
+        for s in strings(obj):
+            self.assertNotIn(JIRA_TOKEN, s)
+            self.assertNotIn(JIRA_EMAIL, s)
+            if not (url_ok and s.startswith(JIRA_SITE + "/browse/")):
+                self.assertNotIn(JIRA_HOST, s.lower(), s)
+
+
+class DevTicketTest(DevTicketBase):
+    def test_approving_a_dev_request_creates_the_ticket(self):
+        aid = self.raise_dev()
+        self.make_run(RUN, events=[])
+        out = ui_server.team_decide({"id": aid, "decision": "approve"})
+        self.assertEqual((out["id"], out["status"], out["ticket_key"], out["ticket_url"], out["ticket_error"]),
+                         (aid, "sent", "DEV-1", JIRA_SITE + "/browse/DEV-1", ""))
+        self.assertEqual(self.made.call_args.args, (JIRA_SITE, JIRA_EMAIL, JIRA_TOKEN))
+        self.assertEqual(self.made.call_args.kwargs, {"api_base": None})
+        (search,), (create,) = self.jira.named("search"), self.jira.named("create_issue")
+        self.assertEqual(self.jira.calls.index(search), 0)  # looked up by its own label first
+        self.assertTrue(search[1].startswith("project = DEV AND "), search[1])
+        self.assertIn(f'labels = "{self.label(aid)}"', search[1])
+        _, project, summary, paragraphs, labels, issue_type = create
+        self.assertEqual((project, summary, issue_type), ("DEV", DEV_TITLE, "Task"))
+        self.assertEqual(labels, ["agent", "bot-team", self.label(aid)])
+        self.assertEqual(paragraphs, [
+            f"Raised by the Bot team's Operations Manager (run {RUN[:8]}), approved by Test Approver on "
+            f"{date.today().isoformat()}.",
+            "Problem:\nRule 9 needs a valuation date the CRM does not hold.",
+            "Suggested change:\nAdd a valuation_date field to deals.",
+            "Acceptance:\nA deal shows its valuation date and the tests pass.",
+            "Deals affected: D-101, D-104",
+            "Demo data: fictional deals only."])
+        self.assert_no_secrets(out)
+        items = ui_server.team_timeline(RUN)
+        self.assertEqual([i["kind"] for i in items], ["dev-request", "decision", "ticket-created"])
+        raised, decided, created = items
+        self.assertEqual((raised["who"], raised["to"]), ("Operations Manager", "approval queue"))
+        self.assertIn(f"#{aid}", raised["text"])
+        self.assertIn(DEV_TITLE, raised["text"])
+        self.assertEqual(decided["text"], f"Approved dev request #{aid} ({DEV_TITLE})")
+        self.assertIn("DEV-1", created["text"])
+        self.assertIn(f"#{aid}", created["text"])
+        for item in items:
+            self.assertEqual(set(item), set(ui_server.TIMELINE_KEYS))
+        self.assertEqual(ui_server.team_timeline(RUN, detail=True)[2]["action"], aid)
+
+    def test_a_jira_error_keeps_the_approval_and_a_retry_creates_it(self):
+        aid = self.raise_dev()
+        self.make_run(RUN, events=[])
+        self.jira.errors["create_issue"] = jira_client.JiraError(400, "issuetype is invalid")
+        out = ui_server.team_decide({"id": aid, "decision": "approve"})
+        self.assertEqual((out["status"], out["ticket_key"]), ("approved", None))
+        self.assertIn("issuetype is invalid", out["ticket_error"])
+        self.assertEqual(self.row(aid)["ticket_error"], out["ticket_error"])
+        self.assertIn("ticket-failed", [i["kind"] for i in ui_server.team_timeline(RUN)])
+        del self.jira.errors["create_issue"]
+        out = ui_server.team_dev_ticket({"id": str(aid)})
+        self.assertEqual((out["status"], out["ticket_key"], out["ticket_error"]), ("sent", "DEV-1", ""))
+        self.assertEqual(len(self.jira.named("create_issue")), 2)  # the failed one and the retry
+        self.assertEqual([i["kind"] for i in ui_server.team_timeline(RUN)][-2:], ["ticket-failed", "ticket-created"])
+
+    def test_a_retry_on_a_sent_row_makes_no_jira_call(self):
+        aid = self.raise_dev()
+        ui_server.team_decide({"id": aid, "decision": "approve"})
+        self.jira.calls.clear()
+        self.made.reset_mock()
+        out = ui_server.team_dev_ticket({"id": aid})
+        self.assertEqual((out["status"], out["ticket_key"]), ("sent", "DEV-1"))
+        self.assertEqual(self.jira.calls, [])
+        self.made.assert_not_called()
+
+    def test_two_concurrent_retries_make_one_ticket(self):
+        aid = self.raise_dev()
+        self.jira.errors["create_issue"] = jira_client.JiraError(None, "network: timed out")
+        self.assertEqual(ui_server.team_decide({"id": aid, "decision": "approve"})["status"], "approved")
+        del self.jira.errors["create_issue"]
+        self.jira.calls.clear()
+        self.jira.delay = 0.3
+        results = []
+        threads = [threading.Thread(target=lambda: results.append(ui_server.team_dev_ticket({"id": aid})))
+                   for _ in range(2)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(10)
+        self.assertEqual(len(self.jira.named("create_issue")), 1)
+        self.assertEqual([(r["status"], r["ticket_key"]) for r in results], [("sent", "DEV-1")] * 2)
+
+    def test_a_ticket_found_by_its_label_is_recorded_instead_of_made_again(self):
+        aid = self.raise_dev()
+        self.jira.issues.append({"key": "DEV-7", "labels": ["agent", "bot-team", self.label(aid)]})
+        self.jira.issues.append({"key": "DEV-8", "labels": ["agent", "bot-team", f"cco-req-00000000-{aid}"]})
+        out = ui_server.team_decide({"id": aid, "decision": "approve"})
+        self.assertEqual((out["status"], out["ticket_key"], out["ticket_url"]), ("sent", "DEV-7", JIRA_SITE + "/browse/DEV-7"))
+        self.assertEqual(self.jira.named("create_issue"), [])
+
+    def test_a_ticket_made_but_not_recorded_names_its_key_and_a_retry_records_it(self):
+        aid = self.raise_dev()
+        busy = MagicMock(side_effect=sqlite3.OperationalError("database is locked"))
+        with patch.object(ui_server.loan_crm, "mark_ticket", busy), self.assertLogs("cco.ui", "ERROR") as logged:
+            out = ui_server.team_decide({"id": aid, "decision": "approve"})
+        self.assertEqual(busy.call_count, 3)
+        self.assertEqual(out["status"], "approved")
+        self.assertIn("DEV-1", out["ticket_error"])
+        self.assertTrue(any("DEV-1" in line for line in logged.output), logged.output)
+        self.assertEqual(len(self.jira.named("create_issue")), 1)
+        out = ui_server.team_dev_ticket({"id": aid})
+        self.assertEqual((out["status"], out["ticket_key"]), ("sent", "DEV-1"))
+        self.assertEqual(len(self.jira.named("create_issue")), 1)  # found by its label, not made twice
+
+    def test_a_ticket_made_but_not_recorded_is_recorded_on_retry_even_before_search_sees_it(self):
+        aid = self.raise_dev()
+        self.jira.lag = True
+        busy = MagicMock(side_effect=sqlite3.OperationalError("database is locked"))
+        with patch.object(ui_server.loan_crm, "mark_ticket", busy), self.assertLogs("cco.ui", "ERROR"):
+            out = ui_server.team_decide({"id": aid, "decision": "approve"})
+        self.assertEqual((busy.call_count, out["status"]), (3, "approved"))
+        self.assertIn("DEV-1", out["ticket_error"])
+        self.assertEqual(ui_server.DEV_TICKETS_MADE, {self.label(aid): ("DEV-1", JIRA_SITE + "/browse/DEV-1")})
+        searches = len(self.jira.named("search"))
+        out = ui_server.team_dev_ticket({"id": aid})
+        self.assertEqual((out["status"], out["ticket_key"], out["ticket_url"]),
+                         ("sent", "DEV-1", JIRA_SITE + "/browse/DEV-1"))
+        self.assertEqual(len(self.jira.named("create_issue")), 1)
+        self.assertEqual(len(self.jira.named("search")), searches)  # taken from memory, before any Jira search
+        self.assertEqual(ui_server.DEV_TICKETS_MADE, {})
+
+    def test_labels_differ_for_the_same_id_and_run_raised_at_different_times(self):
+        old = ui_server._dev_ticket_label({"id": 1, "run_id": "manual", "created_at": "2026-12-14T09:00:00"})
+        new = ui_server._dev_ticket_label({"id": 1, "run_id": "manual", "created_at": "2026-12-15T09:00:00"})
+        self.assertNotEqual(old, new)
+        for label in (old, new):
+            self.assertRegex(label, r"\Acco-req-[0-9a-f]{8}-1\Z")
+        other_run = ui_server._dev_ticket_label({"id": 1, "run_id": "abcdef123456", "created_at": "2026-12-15T09:00:00"})
+        self.assertNotEqual(new, other_run)
+
+    def test_an_old_ticket_with_the_same_id_after_a_reset_is_not_taken(self):
+        aid = self.raise_dev(run_id="manual")
+        old = ui_server._dev_ticket_label({"id": aid, "run_id": "manual", "created_at": "2026-01-01T09:00:00"})
+        self.jira.issues.append({"key": "DEV-1", "labels": ["agent", "bot-team", old]})
+        out = ui_server.team_decide({"id": aid, "decision": "approve"})
+        self.assertEqual((out["status"], out["ticket_key"]), ("sent", "DEV-2"))
+        self.assertEqual(len(self.jira.named("create_issue")), 1)
+
+    def test_a_busy_database_once_is_retried(self):
+        aid = self.raise_dev()
+        real = loan_crm.mark_ticket
+        tries = []
+
+        def flaky(*args):
+            tries.append(args)
+            if len(tries) == 1:
+                raise sqlite3.OperationalError("database is locked")
+            return real(*args)
+        with patch.object(ui_server.loan_crm, "mark_ticket", flaky):
+            out = ui_server.team_decide({"id": aid, "decision": "approve"})
+        self.assertEqual((len(tries), out["status"], out["ticket_key"]), (2, "sent", "DEV-1"))
+
+    def test_missing_jira_settings_are_named_and_nothing_is_called(self):
+        aid = self.raise_dev()
+        del self.config["tickets"]["email"]
+        out = ui_server.team_decide({"id": aid, "decision": "approve"})
+        self.assertEqual((out["status"], out["ticket_error"]),
+                         ("approved", "Jira isn't set up: add email in Tickets settings"))
+        self.made.assert_not_called()
+        self.assertEqual(self.jira.calls, [])
+        self.config["tickets"].update(email=JIRA_EMAIL, project_key="")
+        os.environ.pop("CCO_JIRA_TOKEN")
+        out = ui_server.team_dev_ticket({"id": aid})
+        self.assertEqual(out["ticket_error"], "Jira isn't set up: add token, project_key in Tickets settings")
+        self.made.assert_not_called()
+        self.assertEqual(self.jira.calls, [])
+
+    def test_target_path_is_not_needed(self):
+        aid = self.raise_dev()
+        self.assertEqual(ui_server.tickets_config()["target_path"], "")
+        self.assertEqual(ui_server.team_decide({"id": aid, "decision": "approve"})["status"], "sent")
+
+    def test_reject_and_other_kinds_never_call_jira(self):
+        aid = self.raise_dev()
+        msg = self.queue(RUN)
+        out = ui_server.team_decide({"id": aid, "decision": "reject", "note": "not now"})
+        self.assertEqual((out["status"], out["ticket_key"]), ("rejected", None))
+        out = ui_server.team_decide({"id": msg, "decision": "approve"})
+        self.assertEqual(out["status"], "approved")
+        self.made.assert_not_called()
+        self.assertEqual(self.jira.calls, [])
+        with self.assertRaisesRegex(ValueError, "not a dev request"):
+            ui_server.team_dev_ticket({"id": msg})
+        with self.assertRaisesRegex(ValueError, "rejected"):
+            ui_server.team_dev_ticket({"id": aid})
+        pending = self.raise_dev(title="Add a lender reference to deals")
+        with self.assertRaisesRegex(ValueError, "approve"):
+            ui_server.team_dev_ticket({"id": pending})
+        with self.assertRaises(KeyError):
+            ui_server.team_dev_ticket({"id": 999})
+        for bad in (None, "x", True, 1.5):
+            with self.assertRaises(ValueError, msg=repr(bad)):
+                ui_server.team_dev_ticket({"id": bad})
+        self.assertEqual(self.jira.calls, [])
+
+    def test_a_rate_limit_is_a_readable_error(self):
+        aid = self.raise_dev()
+        self.jira.errors["create_issue"] = jira_client.RateLimited(30)
+        out = ui_server.team_decide({"id": aid, "decision": "approve"})
+        self.assertEqual(out["status"], "approved")
+        self.assertIn("rate limit", out["ticket_error"])
+        self.assertIn("30", out["ticket_error"])
+
+    def test_a_failed_lookup_creates_nothing(self):
+        aid = self.raise_dev()
+        self.jira.errors["search"] = jira_client.JiraError(401, "Unauthorized")
+        out = ui_server.team_decide({"id": aid, "decision": "approve"})
+        self.assertEqual(out["status"], "approved")
+        self.assertIn("Unauthorized", out["ticket_error"])
+        self.assertEqual(self.jira.named("create_issue"), [])
+
+    def test_an_unexpected_failure_still_keeps_the_approval(self):
+        aid = self.raise_dev()
+        self.jira.errors["search"] = RuntimeError("boom")
+        with self.assertLogs("cco.ui", "ERROR"):
+            out = ui_server.team_decide({"id": aid, "decision": "approve"})
+        self.assertEqual(out["status"], "approved")
+        self.assertTrue(out["ticket_error"])
+        self.assertNotIn("boom", out["ticket_error"])
+
+    def test_errors_never_hold_the_token_email_or_site(self):
+        aid = self.raise_dev()
+        self.jira.errors["create_issue"] = jira_client.JiraError(
+            403, f"{JIRA_EMAIL} on {JIRA_SITE}/x ({JIRA_HOST}) with {JIRA_TOKEN} or Other.Person@Corp.test may not")
+        out = ui_server.team_decide({"id": aid, "decision": "approve"})
+        self.assertIn("may not", out["ticket_error"])
+        self.assertNotIn("Other.Person@Corp.test", out["ticket_error"])
+        self.assert_no_secrets(out, url_ok=False)
+        self.assert_no_secrets(self.row(aid), url_ok=False)
+        self.make_run(RUN, events=[])
+        self.assert_no_secrets(ui_server.team_timeline(RUN), url_ok=False)
+        self.assert_no_secrets(ui_server.team_state(), url_ok=False)
+
+    def test_the_tickets_label_and_bot_team_are_not_repeated(self):
+        self.config["tickets"]["label"] = "bot-team"
+        aid = self.raise_dev()
+        ui_server.team_decide({"id": aid, "decision": "approve"})
+        self.assertEqual(self.jira.named("create_issue")[0][4], ["bot-team", self.label(aid)])
+
+
+class DevTeamStateTest(DevTicketBase):
+    FIELDS = {"id", "status", "subject", "body", "purpose", "created_at", "decided_at", "ticket_key", "ticket_url",
+              "ticket_error", "runner"}
+
+    def write_tickets_state(self, **tickets):
+        st = ticket_watch.default_state()
+        for key, t in tickets.items():
+            st["tickets"][key] = dict(ticket_watch._blank_ticket(key), **t)
+        os.makedirs(cco.ORCH, exist_ok=True)
+        ticket_watch.save_state(ui_server.tickets_state_path(), st)
+
+    def test_dev_requests_and_the_runner_state(self):
+        self.make_run(RUN, created="2026-12-13T01:00:00Z")
+        first = self.raise_dev()
+        second = self.raise_dev(title="Add a lender reference to deals", deal_ids="")
+        ui_server.team_decide({"id": first, "decision": "approve"})
+        self.make_run(RUN2, kind=None, status="done", cost_total=0.75)  # the ticket's run
+        self.write_tickets_state(**{"DEV-1": {"state": "review", "branch": "cco/ticket-dev1", "cost": 0.5,
+                                              "note": "", "run_ids": [RUN2]}})
+        state = ui_server.team_state()
+        rows = state["dev_requests"]
+        self.assertEqual([r["id"] for r in rows], [second, first])  # newest first
+        for r in rows:
+            self.assertEqual(set(r), self.FIELDS)
+        self.assertEqual((rows[0]["status"], rows[0]["runner"], rows[0]["purpose"]), ("pending", None, "rule 9"))
+        sent = rows[1]
+        self.assertEqual((sent["status"], sent["ticket_key"], sent["ticket_url"]),
+                         ("sent", "DEV-1", JIRA_SITE + "/browse/DEV-1"))
+        self.assertEqual(sent["runner"], {"state": "review", "branch": "cco/ticket-dev1", "cost": 0.75, "note": "",
+                                          "run_status": "done"})
+        self.assertEqual(state["dev_team"], {"jira_ready": True, "watcher_on": False, "project_key": "DEV",
+                                             "label": "agent", "target": ""})
+        self.assertIn(first, [a["id"] for a in state["actions"]])  # still listed with the run's actions
+
+    def test_a_ticket_the_watcher_has_not_picked_has_no_runner(self):
+        aid = self.raise_dev()
+        ui_server.team_decide({"id": aid, "decision": "approve"})
+        self.write_tickets_state(**{"DEV-9": {"state": "working", "run_ids": []}})
+        (row,) = ui_server.team_state()["dev_requests"]
+        self.assertEqual((row["ticket_key"], row["runner"]), ("DEV-1", None))
+
+    def test_at_most_five_are_shown(self):
+        ids = [self.raise_dev(run_id=run, title=f"Add a new field number {n} to deals")
+               for n, run in enumerate([RUN] * 3 + [RUN2] * 3)]
+        self.assertEqual([r["id"] for r in ui_server.team_state()["dev_requests"]], ids[::-1][:5])
+
+    def test_dev_team_settings(self):
+        target = os.path.join(self.root.name, "loan-crm-demo")
+        os.makedirs(target)
+        self.config["tickets"].update(enabled=True, target_path=target)
+        self.assertEqual(ui_server.team_state()["dev_team"], {"jira_ready": True, "watcher_on": True,
+                                                              "project_key": "DEV", "label": "agent",
+                                                              "target": "loan-crm-demo"})
+        del self.config["tickets"]["email"]
+        self.assertFalse(ui_server.team_state()["dev_team"]["jira_ready"])
+        self.config["tickets"]["email"] = JIRA_EMAIL
+        os.environ.pop("CCO_JIRA_TOKEN")
+        self.assertFalse(ui_server.team_state()["dev_team"]["jira_ready"])
+
+    def test_no_dev_requests_and_no_database(self):
+        os.remove(self.db)
+        state = ui_server.team_state()
+        self.assertEqual(state["dev_requests"], [])
+        self.assertEqual(state["dev_team"]["project_key"], "DEV")
+        self.assertFalse(os.path.exists(self.db))
+
+    def test_presentation_mode_blanks_the_url_and_the_target(self):
+        target = os.path.join(self.root.name, "loan-crm-demo")
+        os.makedirs(target)
+        self.config["tickets"]["target_path"] = target
+        self.make_run(RUN)
+        aid = self.raise_dev()
+        ui_server.team_decide({"id": aid, "decision": "approve"})
+        self.write_tickets_state(**{"DEV-1": {"state": "blocked", "note": f"see {JIRA_SITE}/browse/DEV-1",
+                                              "run_ids": []}})
+        self.config["presentation"] = True
+        state = ui_server.team_state()
+        (row,) = state["dev_requests"]
+        self.assertEqual((row["ticket_key"], row["ticket_url"], state["dev_team"]["target"]), ("DEV-1", "", ""))
+        self.assertEqual(row["runner"]["state"], "blocked")
+        self.assertEqual([a["ticket_url"] for a in state["actions"] if a["id"] == aid], [""])
+        self.assert_no_secrets(state, url_ok=False)
+        self.assertEqual(ui_server.team_dev_ticket({"id": aid})["ticket_url"], "")
+
+
+class DevTicketHttpTest(DevTicketBase):
+    def setUp(self):
+        super().setUp()
+        self.server = ui_server.Server(("127.0.0.1", 0), ui_server.Handler)
+        self.port = self.server.server_address[1]
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+
+    call = TeamHttpTest.call
+
+    def test_the_retry_route(self):
+        aid = self.raise_dev()
+        self.assertEqual(self.call("POST", "/api/team/dev-ticket", {"id": aid}, token=False)[0], 403)
+        code, out = self.call("POST", "/api/team/dev-ticket", {"id": aid})
+        self.assertEqual(code, 400)
+        self.assertIn("approve", out["error"])
+        self.jira.errors["create_issue"] = jira_client.JiraError(400, "issuetype is invalid")
+        code, out = self.call("POST", "/api/team/decide", {"id": aid, "decision": "approve"})
+        self.assertEqual((code, out["status"]), (200, "approved"))
+        self.assertIn("issuetype is invalid", out["ticket_error"])
+        del self.jira.errors["create_issue"]
+        code, out = self.call("POST", "/api/team/dev-ticket", {"id": aid})
+        self.assertEqual((code, out["status"], out["ticket_key"]), (200, "sent", "DEV-1"))
+        self.assertEqual(self.call("POST", "/api/team/dev-ticket", {"id": 999})[0], 404)
+        self.assertEqual(self.call("POST", "/api/team/dev-ticket", {"id": "x"})[0], 400)
+        code, out = self.call("GET", "/api/team")
+        self.assertEqual((code, out["dev_requests"][0]["ticket_key"]), (200, "DEV-1"))
+
+    def test_presentation_mode_allows_the_route_and_hides_the_site(self):
+        os.makedirs(cco.ORCH, exist_ok=True)
+        with open(os.path.join(cco.ORCH, "showcase.json"), "w", encoding="utf-8") as f:
+            json.dump(SHOWCASE, f)
+        self.make_run(RUN)
+        aid = self.raise_dev()
+        self.jira.errors["create_issue"] = jira_client.JiraError(400, "issuetype is invalid")
+        ui_server.team_decide({"id": aid, "decision": "approve"})
+        del self.jira.errors["create_issue"]
+        self.config["presentation"] = True
+        code, out = self.call("POST", "/api/team/dev-ticket", {"id": aid})
+        self.assertEqual((code, out["status"], out["ticket_key"], out["ticket_url"]), (200, "sent", "DEV-1", ""))
+        code, out = self.call("GET", "/api/team")
+        self.assertEqual(code, 200, out)
+        self.assertEqual((out["dev_requests"][0]["ticket_url"], out["dev_team"]["target"]), ("", ""))
+        self.assert_no_secrets(out, url_ok=False)
 
 
 if __name__ == "__main__":

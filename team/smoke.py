@@ -5,10 +5,12 @@
 Calls ui_server.start_run({"kind": "team", "job": ...}) directly (no HTTP, so the dashboard on port 8765 is never touched),
 with the runs folder, the demo database, the scheduler state file and the daily spend count all pointed at a fresh temp
 folder. During the sweep an automated approver ("smoke test") polls the database: it approves every pending CRM change
-and every pending message except the second one, which it rejects with a note asking for a call. After each run the script
+and every pending message except the second one, which it rejects with a note asking for a call. It never decides a
+dev request (raise_dev_request): those stay pending, are listed apart in the detail, and the script checks that none got
+a Jira ticket (it never creates one). After each run the script
 prints a summary and checks the demo's guarantees (tools, bots, queued messages, applied changes, call task for the
-rejected deal, outbox, briefing, cost). Exit code 0 = every check passed, 1 = a check failed (or a run did not finish),
-2 = the setup was unsafe.
+rejected deal, dev requests left pending, outbox, briefing, cost). Exit code 0 = every check passed, 1 = a check failed
+(or a run did not finish), 2 = the setup was unsafe.
 
 This launches real `claude` runs on the logged-in account, so it costs money (each run is capped by the team budget).
 """
@@ -145,10 +147,12 @@ def result_totals(events):
 
 def decide_pending(db, run_id, decisions):
     """Approve every pending CRM change; approve every pending message except the second one the run queued, which is
-    rejected with REJECT_NOTE. Records each decision in `decisions` ({action id: "approve" | "reject"})."""
+    rejected with REJECT_NOTE. Dev requests are left alone: a person's approval makes a Jira ticket, and smoke never
+    does. Records each decision in `decisions` ({action id: "approve" | "reject"})."""
     with closing(loan_crm.connect(db)) as conn:
         kinds = {a["id"]: a["kind"] for a in loan_crm.list_actions(conn, run_id=run_id)}
-        pending = sorted(loan_crm.list_actions(conn, run_id=run_id, status="pending"), key=lambda a: a["id"])
+        pending = sorted((a for a in loan_crm.list_actions(conn, run_id=run_id, status="pending")
+                          if a["kind"] != loan_crm.DEV_REQUEST), key=lambda a: a["id"])
         for a in pending:
             reject = a["kind"] == "message" and sum(1 for i in decisions if kinds.get(i) == "message") == 1
             loan_crm.decide(conn, a["id"], "reject" if reject else "approve", APPROVER, REJECT_NOTE if reject else "")
@@ -208,6 +212,10 @@ class Result:
     def changes(self):
         return [a for a in self.actions if a["kind"] == "change"]
 
+    @property
+    def dev_requests(self):
+        return [a for a in self.actions if a["kind"] == loan_crm.DEV_REQUEST]
+
 
 def collect(job, run_id, db, decisions, timed_out, wall):
     meta = ui_server.load_meta(run_id) or {}
@@ -226,12 +234,15 @@ def outbox_files(db):
 
 
 def counts_line(r):
-    msgs = r.messages
+    msgs, dev = r.messages, r.dev_requests
     approved = [a for a in msgs if a["status"] in ("approved", "sent")]
+    waiting = sum(1 for a in dev if a["status"] == "pending")
     return {"queued": len(msgs), "approved": len(approved), "rejected": sum(1 for a in msgs if a["status"] == "rejected"),
             "sent": sum(1 for a in msgs if a["status"] == "sent"), "changes proposed": len(r.changes),
             "changes applied": sum(1 for a in r.changes if a["status"] == "applied"),
-            "call tasks": len(r.call_tasks), "escalations": len(r.escalations)}
+            "call tasks": len(r.call_tasks), "escalations": len(r.escalations),
+            "dev requests": f"{len(dev)} (left pending)" if dev and waiting == len(dev)
+            else f"{len(dev)} ({waiting} left pending)" if dev else 0}
 
 
 def summarize(r):
@@ -258,8 +269,13 @@ def report(r):
     say()
     say(f"=== Detail: {r.job} run {r.run_id} ===")
     for a in r.actions:
+        if a["kind"] == loan_crm.DEV_REQUEST:
+            continue  # listed below, apart from the messages and changes
         what = f"{a['field']} {a['old_value']} -> {a['new_value']}" if a["kind"] == "change" else a["channel"]
         say(f"  #{a['id']} {a['kind']} {a['deal_id']} {what} {a['status']} decided_by={a['decided_by'] or '-'} note={a['decision_note'] or '-'}")
+    for a in r.dev_requests:
+        ticket = f"ticket {a['ticket_key']}" if a["ticket_key"] else "no Jira ticket (smoke never creates one)"
+        say(f"  dev request #{a['id']} {a['status']}, {ticket}: {one_line(a['subject'], 110)}")
     for t in r.call_tasks:
         say(f"  call task #{t['id']} {t['deal_id']} {t['priority']} {t['status']}: {one_line(t['reason'], 110)}")
     for e in r.escalations:
@@ -273,7 +289,7 @@ def report(r):
     say()
     final = (r.meta.get("result") or {}).get("text") or ""
     if final:
-        say("=== Head of Staff final report (first 1500 chars) ===")
+        say("=== Operations Manager final report (first 1500 chars) ===")
         say(final[:1500])
         say()
     if r.meta.get("status") != "done":
@@ -329,6 +345,12 @@ def sweep_checks(r):
     files = outbox_files(r.db)
     expected = set()
     for a in r.actions:
+        if a["kind"] == loan_crm.DEV_REQUEST:  # a person decides it in the dashboard; smoke leaves it and makes no ticket
+            check(p + f"action #{a['id']} (dev-request): left pending, no Jira ticket, nothing sent or applied",
+                  a["status"] == "pending" and a["id"] not in r.decisions and not a["ticket_key"] and not a["sent_at"]
+                  and not a["applied_at"],
+                  f"status {a['status']}, ticket {a['ticket_key']!r}, sent_at {a['sent_at']!r}, decided by {a['decided_by']!r}")
+            continue
         name, decision = f"{a['id']}-{a['deal_id']}.txt", r.decisions.get(a["id"])
         ref = f"action #{a['id']} ({a['kind']} {a['deal_id']})"
         if a["kind"] == "message" and decision == "approve":

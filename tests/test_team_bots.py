@@ -63,7 +63,7 @@ AGENTS = {  # bot id -> (description, model, tools, body)
 SKILL = "---\nname: head-of-staff\ndescription: Runs the demo team.\n---\n\nIf guardrails.json is not valid, stop queueing.\n"
 ORDER = ["head-of-staff", "pipeline-checker", "followup-writer", "call-list-writer", "compliance-checker",
          "briefing-writer"]
-NAMES = ["Head of Staff", "Pipeline checker", "Follow-up writer", "Call-list writer", "Compliance checker",
+NAMES = ["Operations Manager", "Pipeline checker", "Follow-up writer", "Call-list writer", "Compliance checker",
          "Briefing writer"]
 GUARD = "rules/guardrails.json (checked by the server)"
 EMAIL = {"D-101": "alex.rivers@example.com", "D-102": "priya.nandakumar@example.com",
@@ -146,7 +146,7 @@ SPECS["head-of-staff"] = {"description": "", "model": "", "tools": [], "text": S
 HEAD_TOOLS = ["list_deals", "queue_message"]
 
 
-def item(kind, who="Head of Staff", to="", text=""):
+def item(kind, who="Operations Manager", to="", text=""):
     return {"ts": 1.0, "clock": "", "elapsed": "", "kind": kind, "who": who, "to": to, "text": text}
 
 
@@ -155,7 +155,7 @@ def go(bot):
 
 
 def came_back(bot):
-    return item("return", who=bot, to="Head of Staff")
+    return item("return", who=bot, to="Operations Manager")
 
 
 def dec(bot, text="", verdict="", rule="", section=""):
@@ -370,6 +370,13 @@ class StatusTest(unittest.TestCase):
         self.assertEqual(make(dict(SWEEP, running=True), actions=pending)["head-of-staff"]["status"], "waiting")
         self.assertEqual(make(SWEEP, actions=[{"id": 2, "status": "sent"}])["head-of-staff"]["status"], "done")
 
+    def test_a_pending_dev_request_does_not_make_the_head_of_staff_wait(self):
+        dev = {"id": 3, "status": "pending", "kind": "dev-request"}  # the Head never waits on a dev request
+        self.assertEqual(make(SWEEP, actions=[dev])["head-of-staff"]["status"], "done")
+        self.assertEqual(make(dict(SWEEP, running=True), actions=[dev])["head-of-staff"]["status"], "working")
+        message = {"id": 1, "status": "pending", "kind": "message"}
+        self.assertEqual(make(SWEEP, actions=[dev, message])["head-of-staff"]["status"], "waiting")
+
     def test_idle_summary_depends_on_whether_the_run_is_still_going(self):
         self.assertEqual(make(dict(SWEEP, running=True))["call-list-writer"]["summary"], "not started")
         self.assertEqual(make(SWEEP)["call-list-writer"]["summary"], "not used in this run")
@@ -419,6 +426,16 @@ class SummaryTest(unittest.TestCase):
                          "briefed 4 bots, queued 3 for approval, escalated 2")
         self.assertEqual(make(SWEEP, [go("pipeline-checker")], escalations=[{"id": 1}])["head-of-staff"]["summary"],
                          "briefed 1 bot, escalated 1")
+
+    def test_dev_requests_are_raised_not_queued(self):
+        sweep4 = [go(b) for b in ORDER[1:5]]
+        rows = [{"id": i, "status": "pending", "kind": "message"} for i in (1, 2, 3)]
+        dev = [{"id": 4, "status": "pending", "kind": "dev-request"}]
+        self.assertEqual(make(SWEEP, sweep4, actions=rows + dev)["head-of-staff"]["summary"],
+                         "briefed 4 bots, queued 3 for approval, raised 1 dev request")
+        dev += [{"id": 5, "status": "approved", "kind": "dev-request"}]
+        self.assertEqual(make(SWEEP, sweep4, actions=dev, escalations=[{"id": 1}])["head-of-staff"]["summary"],
+                         "briefed 4 bots, escalated 1, raised 2 dev requests")
 
     def test_a_bot_briefed_twice_counts_once(self):
         out = make(SWEEP, [go("followup-writer"), came_back("followup-writer"), go("followup-writer"), go("pipeline-checker")])
@@ -490,7 +507,7 @@ class SummaryTest(unittest.TestCase):
                          ("done", "wrote the founder's briefing"))
         self.assertEqual(out["briefing-writer"]["decisions"],
                          [{"deal": "", "text": "Monday briefing", "verdict": "", "rule": ""}])
-        out = make(BRIEFING, [go("briefing-writer"), saved])  # saved by the Head of Staff, the return is not in the log
+        out = make(BRIEFING, [go("briefing-writer"), saved])  # saved by the Operations Manager, the return is not in the log
         self.assertEqual(out["briefing-writer"]["summary"], "wrote the founder's briefing")
         out = make(dict(BRIEFING, running=True), [go("briefing-writer")])
         self.assertEqual((out["briefing-writer"]["status"], out["briefing-writer"]["decisions"]), ("working", []))
@@ -510,7 +527,7 @@ class DecisionsTest(unittest.TestCase):
         board = board_of(**{
             "D-104": [dec("pipeline checker", "rule 4: z", rule="4", section="NEEDS ACTION"),
                       dec("follow-up writer", "drafted: b"), dec("compliance checker", "ok", verdict="PASS"),
-                      dec("Head of Staff", "queued for approval"), dec("you", "approved"), dec("server", "sent")],
+                      dec("Operations Manager", "queued for approval"), dec("you", "approved"), dec("server", "sent")],
             "D-102": [dec("pipeline checker", "rule 2: x", rule="2", section="NEEDS ACTION")],
             "D-103": [dec("call-list writer", "call, priority high: y")]})
         out = make(SWEEP, [], board)

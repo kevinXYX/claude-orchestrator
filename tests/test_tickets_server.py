@@ -1,4 +1,4 @@
-"""Tickets 24/7, S4: tickets_config, the per-run budget, the watcher's pass (tickets_tick) and the /api/tickets routes.
+"""Tickets, S4: tickets_config, the per-run budget, the watcher's pass (tickets_tick) and the /api/tickets routes.
 
 Nothing here talks to Jira or the network, starts claude, or opens the real home. A fake Jira client stands in for
 JiraClient, run starts and resumes are recorded instead of launched, ORCH, RUNS, PLANS, PROJECTS, PAUSE_DIR, the plan
@@ -140,6 +140,10 @@ class FakeJira:
     def comment(self, key, paragraphs):
         self._call("comment", key, list(paragraphs))
         return "10001"
+
+    def create_issue(self, project_key, summary, paragraphs, labels, issue_type="Task"):
+        self._call("create_issue", project_key, summary, list(paragraphs), list(labels), issue_type)
+        return {"key": project_key + "-99", "url": self.browse_url(project_key + "-99")}
 
     def browse_url(self, key):
         return SITE + "/browse/" + key
@@ -475,6 +479,16 @@ class PickupTest(TickBase):
         self.jira.issues = [issue("LANE-1"), issue("LANE-2", created="2026-12-14T09:30:00.000+0800")]
         self.tick()
         self.assertEqual([b["source"]["key"] for b in self.started], ["LANE-1"])
+
+    def test_a_ticket_from_an_approved_dev_request_is_picked_up_like_any_other(self):
+        # the dashboard makes it with the token owner as reporter and labels <label>, bot-team, cco-req-<run>-<id>
+        self.jira.issues = [issue("LANE-1", summary="Add a valuation date to deals (rule 9)",
+                                  labels=("agent", "bot-team", "cco-req-abcdef12-3"),
+                                  description="Raised by the Bot team's Operations Manager (run abcdef12).")]
+        self.tick()
+        self.assertEqual([b["source"]["key"] for b in self.started], ["LANE-1"])
+        self.assertIn("Add a valuation date to deals (rule 9)", self.started[0]["task"])
+        self.assertEqual(self.jira.named("create_issue"), [])  # the watcher never makes tickets
 
     def test_a_done_run_with_a_complete_reviewed_plan_moves_to_review(self):
         run_id = self.pick_one()

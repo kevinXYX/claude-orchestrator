@@ -245,7 +245,7 @@ class ExportFilesTest(TraceBase):
         self.assertEqual({k: sum(1 for i in items if i["kind"] == k) for k in ("handoff", "return", "queued", "decision", "sent", "result")},
                          {"handoff": 2, "return": 2, "queued": 2, "decision": 2, "sent": 1, "result": 1})
         self.assertTrue(rows[0].startswith("| 00:02 |"), rows[0])  # the first item is two seconds after the first event
-        self.assertIn("Head of Staff -> pipeline-checker", table)
+        self.assertIn("Operations Manager -> pipeline-checker", table)
         self.assertIn("Run the sweep \\| now", table)  # a pipe inside a cell is escaped
         for row in rows:
             self.assertEqual(len(re.findall(r"(?<!\\)\|", row)), 5, row)  # four cells
@@ -757,13 +757,13 @@ class ExportMaskingTest(TraceBase):
         self.assertIn("3 (2 approved, 1 rejected)", text)  # the applied change counts as approved, like a sent message
 
     def test_unknown_timeline_kinds_render_without_breaking(self):
-        timeline = [{"ts": 1.0, "clock": "10:00:00", "elapsed": "00:01", "kind": "change proposed", "who": "Head of Staff",
+        timeline = [{"ts": 1.0, "clock": "10:00:00", "elapsed": "00:01", "kind": "change proposed", "who": "Operations Manager",
                      "to": "approval queue", "text": "D-105 stage -> conditional-approval"},
                     {"kind": "mystery"},  # a row with nothing but a kind
-                    {"kind": "escalated", "who": "Head of Staff", "text": "needs a person | now"}]
+                    {"kind": "escalated", "who": "Operations Manager", "text": "needs a person | now"}]
         md = trace.render_trace({"id": RUN, "team": {}}, [], timeline, [], {}, "")
         table = md.split("## Timeline")[1].split("## Briefs and returns")[0]
-        self.assertIn("| 00:01 | Head of Staff -> approval queue | change proposed | D-105 stage -> conditional-approval |", table)
+        self.assertIn("| 00:01 | Operations Manager -> approval queue | change proposed | D-105 stage -> conditional-approval |", table)
         self.assertIn("| --:-- |  -> - | mystery |  |", table)
         self.assertIn("needs a person \\| now", table)
 
@@ -845,7 +845,7 @@ class SampleRunTest(unittest.TestCase):
             self.assertEqual(kinds.count(kind), n, kind)
         self.assertIn("$0.27 of $2.00 budget, 25 turns, 125 s", text)
         for bot in ("pipeline-checker", "followup-writer", "compliance-checker", "call-list-writer"):
-            self.assertIn(f"Head of Staff -> {bot} |", table, bot)
+            self.assertIn(f"Head of Staff -> {bot} |", table, bot)  # the recording keeps the name it was made under
 
     def test_no_deal_personal_data_is_left(self):
         """No client name, name part, e-mail or mobile of the demo deals is in any file of the sample."""

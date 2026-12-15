@@ -717,6 +717,89 @@ class CommentTest(unittest.TestCase):
         self.assertEqual(opener.calls[0]["body"]["body"]["content"][0]["content"][0]["text"], "café — done")
 
 
+class CreateIssueTest(unittest.TestCase):
+    def test_posts_the_fields_and_returns_key_and_url(self):
+        client, opener = make(FakeResponse({"id": "10042", "key": "DEV-12", "self": SITE + "/rest/api/3/issue/10042"},
+                                           status=201))
+        out = client.create_issue("DEV", "Add a valuation date to deals (rule 9)",
+                                  ["First paragraph.", "", "Problem:\nNo date."], ["agent", "bot-team", "agent"])
+        self.assertEqual(out, {"key": "DEV-12", "url": SITE + "/browse/DEV-12"})
+        (call,) = opener.calls
+        self.assertEqual((call["method"], call["url"]), ("POST", SITE + "/rest/api/3/issue"))
+        self.assertEqual(call["headers"]["content-type"], "application/json")
+        self.assertEqual(call["body"], {"fields": {
+            "project": {"key": "DEV"}, "issuetype": {"name": "Task"},
+            "summary": "Add a valuation date to deals (rule 9)",
+            "description": {"type": "doc", "version": 1, "content": [
+                {"type": "paragraph", "content": [{"type": "text", "text": "First paragraph."}]},
+                {"type": "paragraph", "content": [{"type": "text", "text": "Problem:\nNo date."}]}]},
+            "labels": ["agent", "bot-team"]}})
+
+    def test_issue_type_summary_is_one_line_and_clipped(self):
+        client, opener = make(FakeResponse({"key": "DEV-1"}, status=201))
+        client.create_issue("DEV", "  Fix\nthe   thing " + "x" * 300, ["p"], [], issue_type="Bug")
+        fields = opener.calls[0]["body"]["fields"]
+        self.assertEqual(fields["issuetype"], {"name": "Bug"})
+        self.assertEqual(len(fields["summary"]), 255)
+        self.assertTrue(fields["summary"].startswith("Fix the thing xxx"))
+        self.assertNotIn("\n", fields["summary"])
+        self.assertEqual(fields["labels"], [])
+
+    def test_the_description_uses_the_same_adf_as_comments(self):
+        client, opener = make(FakeResponse({"key": "DEV-1"}, status=201), FakeResponse({"id": "1"}, status=201))
+        client.create_issue("DEV", "A summary here", ["a" * 2500, "b"], ["x"])
+        client.comment("DEV-1", ["a" * 2500, "b"])
+        self.assertEqual(opener.calls[0]["body"]["fields"]["description"], opener.calls[1]["body"]["body"])
+        self.assertEqual(jira_client._adf_doc(["a" * 2500, "", None, "b"]), opener.calls[1]["body"]["body"])
+
+    def test_api_base_is_used_but_the_url_stays_on_the_site(self):
+        base = "https://api.atlassian.com/ex/jira/11111111-2222-3333-4444-555555555555"
+        client, opener = make(FakeResponse({"key": "DEV-3"}, status=201), api_base=base)
+        self.assertEqual(client.create_issue("DEV", "A summary here", ["p"], ["agent"])["url"], SITE + "/browse/DEV-3")
+        self.assertEqual(opener.calls[0]["url"], base + "/rest/api/3/issue")
+
+    def test_a_missing_or_bad_key_in_the_answer_is_a_jira_error(self):
+        for answer in ({"id": "1"}, {"key": "dev-1"}, {"key": "DEV-1; rm"}, {"key": 5}, {"key": ""}, None):
+            client, _ = make(FakeResponse(answer, status=201))
+            with self.assertRaises(JiraError, msg=answer) as ctx:
+                client.create_issue("DEV", "A summary here", ["p"], ["agent"])
+            self.assertEqual((ctx.exception.status, ctx.exception.reason), (None, "Jira created no ticket key"))
+
+    def test_http_errors_are_jira_errors_without_the_token(self):
+        client, _ = make(http_error(400, {"errorMessages": [], "errors": {"issuetype": "issuetype is invalid"}}))
+        with self.assertRaises(JiraError) as ctx:
+            client.create_issue("DEV", "A summary here", ["p"], ["agent"])
+        self.assertEqual((ctx.exception.status, ctx.exception.reason), (400, "issuetype is invalid"))
+        client, _ = make(http_error(400, {"errorMessages": [f"bad token {TOKEN}"]}))
+        with self.assertRaises(JiraError) as ctx:
+            client.create_issue("DEV", "A summary here", ["p"], ["agent"])
+        for s in error_strings(ctx.exception):
+            self.assertNotIn(TOKEN, s)
+        client, _ = make(http_error(429, headers={"Retry-After": "30"}))
+        with self.assertRaises(RateLimited) as ctx:
+            client.create_issue("DEV", "A summary here", ["p"], ["agent"])
+        self.assertEqual(ctx.exception.retry_after, 30)
+
+    def test_bad_input_is_a_value_error_before_any_request(self):
+        client, opener = make()
+        bad = [("dev", "A summary here", ["p"], ["agent"]), ("", "A summary here", ["p"], ["agent"]),
+               ("DEV AND x", "A summary here", ["p"], ["agent"]), ("DEV", "   \n ", ["p"], ["agent"]),
+               ("DEV", "A summary here", ["p"], ["two words"]), ("DEV", "A summary here", ["p"], [""]),
+               ("DEV", "A summary here", ["p"], [5]), ("DEV", "A summary here", ["p"], ["tab\there"]),
+               ("DEV", "A summary here", ["p"], "agent")]
+        for args in bad:
+            with self.assertRaises(ValueError, msg=args):
+                client.create_issue(*args)
+        with self.assertRaises(ValueError):
+            client.create_issue("DEV", "A summary here", ["p"], ["agent"], issue_type=" ")
+        self.assertEqual(opener.calls, [])
+
+    def test_no_paragraphs_sends_no_description(self):
+        client, opener = make(FakeResponse({"key": "DEV-1"}, status=201))
+        client.create_issue("DEV", "A summary here", [], ["agent"])
+        self.assertNotIn("description", opener.calls[0]["body"]["fields"])
+
+
 class BrowseAndFieldsTest(unittest.TestCase):
     def test_browse_url(self):
         client, _ = make()

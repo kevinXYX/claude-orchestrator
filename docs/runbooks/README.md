@@ -4,18 +4,18 @@ Start here. Each bot has its own runbook in this folder.
 
 ## How a run works
 
-Each run is a headless Claude Code session in `team/workspace`: the Head of Staff, following the `head-of-staff` skill. It has two jobs:
+Each run is a headless Claude Code session in `team/workspace`: the Operations Manager, following the `head-of-staff` skill. It has two jobs:
 
-- Morning sweep: pipeline-checker finds deals that need action, followup-writer drafts messages, call-list-writer prepares calls and compliance-checker checks the drafts. The Head of Staff queues passing drafts, proposes CRM changes, and sends (to the outbox) or applies only what a person approves.
-- Daily briefing: briefing-writer writes it and the Head of Staff saves it.
+- Morning sweep: pipeline-checker finds deals that need action (and any rule the CRM has no data for, a system gap), followup-writer drafts messages, call-list-writer prepares calls and compliance-checker checks the drafts. The Operations Manager queues passing drafts, proposes CRM changes, and sends (to the outbox) or applies only what a person approves. For each system gap it raises one dev request (step 1a); a person (the CTO / Head of Engineering) approves it and the dashboard creates a Jira ticket for the dev team: the Architect / Team Lead (`planner`), Mid Developers (`coder`), Code Reviewers (`reviewer`) and the other roles in the "Dev team roles" table of the main README.
+- Daily briefing: briefing-writer writes it and the Operations Manager saves it.
 
-The specialists only read, and the loan server (`team/mcp_server.py`) refuses to send or apply anything unapproved.
+The specialists only read, and the loan server (`team/mcp_server.py`) refuses to send or apply anything unapproved. A dev request is neither sent nor applied: only its Jira ticket is created, by the dashboard, after a person approves.
 
 ## Where everything lives
 
 | What | Where |
 |---|---|
-| Head of Staff steps | `.claude/skills/head-of-staff/SKILL.md` |
+| Operations Manager steps | `.claude/skills/head-of-staff/SKILL.md` |
 | Bots | `.claude/agents/<bot>.md` |
 | Rules | `rules/*.md` |
 | Guardrails | `rules/guardrails.json` |
@@ -51,9 +51,9 @@ Run one dashboard per orchestrator home. Only the dashboard that holds `schedule
 
 ## Approvals and escalations
 
-Approve or reject each message and change in the Bot team view. A rejection reason goes into the deal's notes; one that asks for a call puts the deal on the call list as high priority. Anything approved after a run ended is sent or applied by the next sweep.
+Approve or reject each message, change and dev request in the Bot team view. A rejection reason goes into the deal's notes; one that asks for a call puts the deal on the call list as high priority. Anything approved after a run ended is sent or applied by the next sweep. A dev request is different: the dashboard creates its ticket the moment a person approves it, even after the run ended, and a rejected one just ends there (no ticket, no note on a deal).
 
-The Head of Staff escalates when a draft fails the check twice, a guardrail refuses it twice, a tool fails twice, or `guardrails.json` is not valid. Fix the cause, then resolve it with a note. No bot can resolve one.
+The Operations Manager escalates when a draft fails the check twice, a guardrail refuses it twice, a tool fails twice, or `guardrails.json` is not valid. Fix the cause, then resolve it with a note. No bot can resolve one.
 
 ## Costs
 
@@ -63,13 +63,14 @@ The Head of Staff escalates when a draft fails the check twice, a guardrail refu
 
 - Failed run: read the error, then press Continue. `python cco.py team trace <run id>` shows every brief and return, with names, emails and mobiles masked.
 - Missed schedule: start it now in the Bot team view.
-- Broken `guardrails.json`: the Head of Staff stops queueing and raises one `guardrail` escalation. Fix the file, test it from the repo root with `python -c "from team import loan_crm; print(loan_crm.load_guardrails('team/workspace/rules'))"`, resolve the escalation and run the sweep again. A deleted file falls back to the built-in limits.
+- Broken `guardrails.json`: the Operations Manager stops queueing and raises one `guardrail` escalation. Fix the file, test it from the repo root with `python -c "from team import loan_crm; print(loan_crm.load_guardrails('team/workspace/rules'))"`, resolve the escalation and run the sweep again. A deleted file falls back to the built-in limits.
 - Corrupt `schedule_state.json`: it is kept as `schedule_state.json.corrupt` and an alert says so.
+- A dev request approved but with no ticket ("Ticket not created" on its card, in the Hand-off to the dev team box or in the decided list): the Jira settings in Tickets are missing something, or Jira refused the ticket. The approval stands. Fix the cause and press Retry; a ticket that was made but not recorded is found again, never made twice.
 - Reset the data: Reset demo data, or `python cco.py team seed`.
 
 ## Limits of the demo
 
-- Fictional data. Nothing is emailed or texted: "send" writes a file to the outbox.
+- Fictional data. Nothing is emailed or texted: "send" writes a file to the outbox. The one thing that leaves this PC is a dev ticket a person approved, which goes to Jira with fictional deal ids and no client details.
 - The compliance check is a bot's judgement; code enforces the guardrails, the contact on file and the approvals.
 - The rules are modelled on Australian basics (Spam Act 2003) and are not legal advice.
 - One team run at a time.

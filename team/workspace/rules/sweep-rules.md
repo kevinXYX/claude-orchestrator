@@ -12,5 +12,6 @@ The pipeline-checker applies these rules to every deal. A deal can match more th
 8. Memory: check each deal's recent_actions before you suggest a message.
    - A message queued, approved or sent in the last 3 days: no new message ("messaged on <date>").
    - The latest decision note asks for a call (call, phone, ring): suggest a call instead of a message.
+9. Valuation age: a lender's valuation is valid for 90 days. For a deal at conditional-approval, unconditional-approval or settlement-booked that has a settlement date, the valuation must be no older than 90 days at settlement. The CRM has no valuation date, so this rule cannot be applied to any deal. Never guess a valuation date from the notes. Do not report it deal by deal: report it once under SYSTEM GAPS, with every deal it would apply to (stage conditional-approval, unconditional-approval or settlement-booked, and a settlement_date that is not empty).
 
-Count days from today's date. If a date a rule needs is missing, report it as missing; never guess it.
+Count days from today's date. If a date a rule needs is empty on a deal, report that deal under MISSING DATA; never guess it. If the CRM has no field at all for the data a rule needs (rule 9), that is a system gap, not missing data: report it once under SYSTEM GAPS, not deal by deal.

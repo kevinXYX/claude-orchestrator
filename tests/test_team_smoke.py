@@ -19,6 +19,7 @@ LOAN = sorted(smoke.LOAN_TOOLS)
 SWEEP = "sweep: "
 BRIEFING = "briefing: "
 CALL_REASON = "A person asked for a call: " + smoke.REJECT_NOTE
+DEV_TITLE = "Add a valuation date to deals (rule 9)"
 
 
 def init_event(tools=None, servers=None):
@@ -53,6 +54,12 @@ class SmokeBase(unittest.TestCase):
     def propose(self, deal_id="D-105", field="stage", value="conditional-approval", run=RUN):
         with closing(loan_crm.connect(self.db)) as conn:
             return loan_crm.propose_change(conn, run, deal_id, field, value, "Lender C emailed a conditional approval.", "pipeline-checker")
+
+    def raise_dev(self, title=DEV_TITLE, run=RUN):
+        with closing(loan_crm.connect(self.db)) as conn:
+            return loan_crm.raise_dev_request(conn, run, title, "The CRM stores no valuation date.",
+                                              "Add a valuation date to deals.", "A deal can hold a valuation date.",
+                                              rule="9", deal_ids="D-102, D-107")["id"]
 
     def actions(self, run=RUN):
         with closing(loan_crm.connect(self.db)) as conn:
@@ -139,8 +146,8 @@ class IsolateTests(SmokeBase):
 
 
 class ToolSetTests(unittest.TestCase):
-    def test_the_smoke_expects_the_14_tools_of_the_shared_list(self):
-        self.assertEqual(len(smoke.LOAN_TOOLS), 14)
+    def test_the_smoke_expects_the_15_tools_of_the_shared_list(self):
+        self.assertEqual(len(smoke.LOAN_TOOLS), 15)
         self.assertEqual(smoke.LOAN_TOOLS, {"mcp__loan__" + t for t in tool_names.TOOLS})
         self.assertEqual({"mcp__loan__" + t for t in ui_server.TEAM_TOOLS}, smoke.LOAN_TOOLS)
 
@@ -195,6 +202,23 @@ class DriverTests(SmokeBase):
         self.assertEqual(self.decide(decisions), decisions)
         self.assertEqual(list(decisions.values()), ["approve", "reject"])
 
+    def test_dev_requests_are_left_pending_and_are_not_a_message_or_a_change(self):
+        first = self.queue("D-101")
+        dev = self.raise_dev()
+        second = self.queue("D-102")  # the dev request between them is not "message 1" or "message 2"
+        decisions = self.decide()
+        self.decide(decisions)
+        self.assertEqual(decisions, {first: "approve", second: "reject"})
+        got = {a["id"]: a for a in self.actions()}
+        self.assertEqual((got[dev]["status"], got[dev]["decided_by"] or "", got[dev]["ticket_key"]), ("pending", "", None))
+        self.assertEqual([got[first]["status"], got[second]["status"]], ["approved", "rejected"])
+
+    def test_a_dev_request_alone_gets_no_decision(self):
+        dev = self.raise_dev()
+        self.assertEqual(self.decide(), {})
+        self.assertEqual(self.actions()[0]["status"], "pending")
+        self.assertEqual(self.actions()[0]["id"], dev)
+
     def test_leaves_other_runs_and_decided_actions_alone(self):
         other = self.queue("D-101", run="other0000000")
         mine = self.queue("D-102")
@@ -211,6 +235,27 @@ class SweepCheckTests(SmokeBase):
         self.assertEqual(self.failed(results), [])
         self.assertTrue(all(name.startswith(SWEEP) for name in results))
         self.assertGreaterEqual(len(results), 18)
+
+    def test_a_pending_dev_request_passes_and_is_checked_on_its_own(self):
+        world = self.good_world()
+        dev = self.raise_dev()
+        results = self.run_checks(self.good_events(), world)  # smoke left it undecided
+        self.assertEqual(self.failed(results), [])
+        self.assertTrue(results[SWEEP + f"action #{dev} (dev-request): left pending, no Jira ticket, nothing sent or applied"])
+        self.assertTrue(results[SWEEP + "outbox holds exactly the approved messages"])
+
+    def test_a_dev_request_that_was_decided_or_ticketed_fails(self):
+        name = lambda a: SWEEP + f"action #{a} (dev-request): left pending, no Jira ticket, nothing sent or applied"
+        world = self.good_world()
+        approved, ticketed = self.raise_dev(), self.raise_dev("Show the settlement date on the call list")
+        with closing(loan_crm.connect(self.db)) as conn:
+            loan_crm.decide(conn, approved, "approve", smoke.APPROVER)
+            loan_crm.decide(conn, ticketed, "approve", smoke.APPROVER)
+            loan_crm.mark_ticket(conn, ticketed, "DEMO-1", "https://example.invalid/browse/DEMO-1")
+        results = self.run_checks(self.good_events(), world)
+        self.assertFalse(results[name(approved)])
+        self.assertFalse(results[name(ticketed)])
+        self.assertFalse(results[SWEEP + "no rejected or pending action was sent or applied"])  # a created ticket counts as sent
 
     def test_built_in_tool_outside_the_allowed_set_fails(self):
         for extra in ("Bash", "Read", "PowerShell", "Write", "ToolSearch"):
@@ -231,14 +276,14 @@ class SweepCheckTests(SmokeBase):
         events = [init_event(["Task", "Skill"] + LOAN + chrome, [{"name": "loan", "status": "connected"},
                                                               {"name": "claude-in-chrome", "status": "connected"}])]
         results = self.run_checks(events + self.good_events()[1:], self.good_world())
-        self.assertFalse(results[SWEEP + "init: exactly the 14 mcp__loan__ tools"])
+        self.assertFalse(results[SWEEP + "init: exactly the 15 mcp__loan__ tools"])
         self.assertFalse(results[SWEEP + "init: mcp_servers is only loan, connected"])
 
     def test_loan_server_not_connected_or_a_tool_missing_fails(self):
         events = [init_event(["Task", "Skill"] + LOAN[:-1], [{"name": "loan", "status": "failed"}])] + self.good_events()[1:]
         results = self.run_checks(events, self.good_world())
         self.assertFalse(results[SWEEP + "init: mcp_servers is only loan, connected"])
-        self.assertFalse(results[SWEEP + "init: exactly the 14 mcp__loan__ tools"])
+        self.assertFalse(results[SWEEP + "init: exactly the 15 mcp__loan__ tools"])
 
     def test_missing_init_event_fails(self):
         self.assertFalse(self.run_checks(self.good_events()[1:], self.good_world())[SWEEP + "system/init event present"])
@@ -445,6 +490,25 @@ class SummaryTests(SmokeBase):
             self.assertIn(want, text)
         self.assertNotIn("Briefing:", text)
 
+    def test_dev_requests_are_counted_apart_from_messages_and_changes(self):
+        world = self.good_world()
+        self.raise_dev()
+        r = self.result(self.good_events(), world)
+        self.assertEqual(([a["kind"] for a in r.messages], [a["kind"] for a in r.changes], len(r.dev_requests)),
+                         (["message", "message"], ["change"], 1))
+        self.assertIn("queued 2, approved 1, rejected 1, sent 1, changes proposed 1, changes applied 1, call tasks 1, "
+                      "escalations 0, dev requests 1 (left pending)", self.summary(r))
+
+    def test_the_detail_lists_dev_requests_on_their_own_lines(self):
+        world = self.good_world()
+        dev = self.raise_dev()
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            smoke.report(self.result(self.good_events(), world))
+        lines = out.getvalue().splitlines()
+        self.assertIn(f"  dev request #{dev} pending, no Jira ticket (smoke never creates one): {DEV_TITLE}", lines)
+        self.assertEqual([ln for ln in lines if "dev-request" in ln], [])  # not mixed in with the message and change lines
+
     def test_the_briefing_summary_names_the_title(self):
         with closing(loan_crm.connect(self.db)) as conn:
             loan_crm.save_briefing(conn, RUN, "Pipeline briefing 14 Dec", "Body.")
@@ -539,7 +603,7 @@ class BackgroundAgentTests(SmokeBase):
                   result_event(30.0)]
         items = self.timeline(events)
         self.assertEqual([(i["kind"], i["elapsed"]) for i in items], [("handoff", "00:00"), ("return", "00:08"), ("result", "00:20")])
-        self.assertEqual((items[1]["who"], items[1]["to"], items[1]["text"]), ("pipeline-checker", "Head of Staff", "NEEDS ACTION\n- D-101 | docs"))
+        self.assertEqual((items[1]["who"], items[1]["to"], items[1]["text"]), ("pipeline-checker", "Operations Manager", "NEEDS ACTION\n- D-101 | docs"))
 
     def test_a_foreground_agent_returns_once_even_though_it_also_sends_a_notification(self):
         events = [self.dispatch(10.0), self.tool_result(15.0, "NEEDS ACTION\n- D-101"), self.notification(15.1, "NEEDS ACTION\n- D-101"),
@@ -559,7 +623,7 @@ class BackgroundAgentTests(SmokeBase):
         self.assertEqual(results[1]["text"], "$0.40 of $2.00 budget, 5 turns, 4 s")
 
     def test_collapsed_results_of_a_real_run_sum_turns_and_time_and_keep_the_cumulative_cost(self):
-        # run affa80eda276: the Head of Staff's four loop segments, each with its own init, all reporting the same total cost
+        # run affa80eda276: the Operations Manager's four loop segments, each with its own init, all reporting the same total cost
         cost = 0.1717555
         events = [self.dispatch(1.0), result_event(50.0, cost, 4, 4337), result_event(50.0, cost, 2, 4033),
                   result_event(50.0, cost, 2, 5522), result_event(50.0, cost, 11, 16442)]

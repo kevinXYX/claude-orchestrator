@@ -50,7 +50,7 @@ def iso(n):
 
 def ret(who, text, n):
     """A timeline item of kind "return", as ui_server.team_timeline builds it."""
-    return {"ts": T0 + n, "clock": "", "elapsed": "", "kind": "return", "who": who, "to": "Head of Staff", "text": text}
+    return {"ts": T0 + n, "clock": "", "elapsed": "", "kind": "return", "who": who, "to": "Operations Manager", "text": text}
 
 
 def action(aid, deal, n, status="pending", **more):
@@ -116,7 +116,7 @@ class DealBoardTests(unittest.TestCase):
         self.assertEqual(column_of(board, "D-104"), "waiting")
         card = card_of(board, "D-104")
         self.assertEqual([d["bot"] for d in card["decisions"]],
-                         ["pipeline checker", "follow-up writer", "compliance checker", "Head of Staff"])
+                         ["pipeline checker", "follow-up writer", "compliance checker", "Operations Manager"])
         pipeline, writer, compliance, queued = card["decisions"]
         self.assertEqual(pipeline["rule"], "4")
         self.assertEqual(pipeline["text"], "rule 4: last contact 9 days ago -> message: friendly check-in")
@@ -134,7 +134,7 @@ class DealBoardTests(unittest.TestCase):
         board = run_example(actions=[row])
         self.assertEqual(column_of(board, "D-104"), "sent")
         self.assertEqual(said(card_of(board, "D-104"))[-3:],
-                         ["Head of Staff: queued for approval", "you: approved", "server: sent"])
+                         ["Operations Manager: queued for approval", "you: approved", "server: sent"])
         self.assertEqual(board["counts"]["sent"], 1)
 
     def test_rejected_with_a_call_task_goes_to_calls(self):
@@ -145,7 +145,7 @@ class DealBoardTests(unittest.TestCase):
         self.assertEqual(column_of(board, "D-104"), "calls")
         texts = said(card_of(board, "D-104"))
         self.assertIn("you: rejected: Client asked for a call instead", texts)
-        self.assertEqual(texts[-1], "Head of Staff: call task saved")
+        self.assertEqual(texts[-1], "Operations Manager: call task saved")
 
     def test_call_task_is_credited_to_the_call_list_writer_when_it_prepared_the_call(self):
         task = {"id": 1, "run_id": "r1", "deal_id": "D-102", "reason": "expires soon", "priority": "high",
@@ -159,7 +159,7 @@ class DealBoardTests(unittest.TestCase):
                           "call-list writer: call task saved"])
         other = {**task, "deal_id": "D-103"}
         board = run_example(pipeline=None, draft=None, compliance=None, call_tasks=[other])
-        self.assertEqual(said(card_of(board, "D-103")), ["Head of Staff: call task saved"])
+        self.assertEqual(said(card_of(board, "D-103")), ["Operations Manager: call task saved"])
 
     def test_rejected_without_a_call_task_goes_to_none(self):
         row = action(1, "D-104", 40, status="rejected", decided_at=iso(50), decision_note="Not now")
@@ -216,7 +216,7 @@ class DealBoardTests(unittest.TestCase):
         draft = "DRAFT D-106\nchannel: email\nsubject: About your fee\nbody:\nHi\n"
         board = run_example(draft=draft, compliance="D-106 | PASS | ok", escalations=[esc])
         self.assertEqual(column_of(board, "D-106"), "escalated")
-        self.assertEqual(said(card_of(board, "D-106"))[-1], "Head of Staff: escalated: Client disputes the fee")
+        self.assertEqual(said(card_of(board, "D-106"))[-1], "Operations Manager: escalated: Client disputes the fee")
         # even a sent message does not outrank an open escalation
         sent = action(2, "D-106", 40, status="sent", decided_at=iso(41), sent_at=iso(42))
         self.assertEqual(column_of(run_example(actions=[sent], escalations=[esc]), "D-106"), "escalated")
@@ -292,7 +292,7 @@ class DealBoardTests(unittest.TestCase):
                         old_value="submitted", new_value="conditional-approval", checked_by="")
         board = run_example(pipeline=pipeline, draft=None, compliance=None, actions=[change])
         self.assertEqual(column_of(board, "D-105"), "waiting")
-        self.assertEqual(said(card_of(board, "D-105"))[-1], "Head of Staff: change proposed: stage -> conditional-approval")
+        self.assertEqual(said(card_of(board, "D-105"))[-1], "Operations Manager: change proposed: stage -> conditional-approval")
         applied = {**change, "status": "applied", "decided_by": "Demo Approver", "decided_at": iso(50), "applied_at": iso(60)}
         board = run_example(pipeline=pipeline, draft=None, compliance=None, actions=[applied])
         self.assertEqual(column_of(board, "D-105"), "sent")
@@ -304,7 +304,7 @@ class DealBoardTests(unittest.TestCase):
         row = action(1, "D-104", 40, checked_by="compliance-checker", check_note="rules 1-11 met; 84 words")
         board = run_example(pipeline=None, draft=None, compliance=None, actions=[row])
         self.assertEqual(said(card_of(board, "D-104")),
-                         ["compliance checker: rules 1-11 met; 84 words", "Head of Staff: queued for approval"])
+                         ["compliance checker: rules 1-11 met; 84 words", "Operations Manager: queued for approval"])
         self.assertEqual(card_of(board, "D-104")["decisions"][0]["verdict"], "PASS")
         # ...but a compliance return that is there is not repeated
         again = run_example(actions=[row])
@@ -358,31 +358,31 @@ class DealBoardTests(unittest.TestCase):
         task = {"id": 1, "deal_id": "D-104", "reason": "call", "priority": "normal", "status": "open", "created_at": iso(60)}
         board = run_example(actions=[action(1, "D-104", 40)], call_tasks=[task])
         self.assertEqual(column_of(board, "D-104"), "waiting")
-        self.assertEqual(said(card_of(board, "D-104"))[-1], "Head of Staff: call task saved")  # the task is still listed
+        self.assertEqual(said(card_of(board, "D-104"))[-1], "Operations Manager: call task saved")  # the task is still listed
 
     def test_times_compare_in_whole_seconds_and_a_return_goes_first_in_the_same_second(self):
         # the report arrives at 30.9 s; the row was stamped 30 s (the database drops the fraction): same second
         late_return = ret("compliance-checker", PASS_104, 30.9)
         row = action(1, "D-104", 30)
         board = run_example(pipeline=None, draft=None, compliance=None, actions=[row], extra=[late_return])
-        self.assertEqual([d["bot"] for d in card_of(board, "D-104")["decisions"]], ["compliance checker", "Head of Staff"])
+        self.assertEqual([d["bot"] for d in card_of(board, "D-104")["decisions"]], ["compliance checker", "Operations Manager"])
         # the return keeps its place even when the row's own decisions were generated around it
         approved = action(1, "D-104", 30, status="approved", decided_at=iso(31), checked_by="")
         board = run_example(pipeline=None, draft=None, compliance=None, actions=[approved],
                             extra=[ret("compliance-checker", PASS_104, 30.4)])
         self.assertEqual(said(card_of(board, "D-104")),
-                         ["compliance checker: friendly, no promises", "Head of Staff: queued for approval", "you: approved"])
+                         ["compliance checker: friendly, no promises", "Operations Manager: queued for approval", "you: approved"])
         # a later second is still later
         early_row = action(1, "D-104", 29, checked_by="")
         board = run_example(pipeline=None, draft=None, compliance=None, actions=[early_row],
                             extra=[ret("compliance-checker", PASS_104, 30.1)])
-        self.assertEqual([d["bot"] for d in card_of(board, "D-104")["decisions"]], ["Head of Staff", "compliance checker"])
+        self.assertEqual([d["bot"] for d in card_of(board, "D-104")["decisions"]], ["Operations Manager", "compliance checker"])
 
     def test_run_started_is_compared_in_whole_seconds_too(self):
         row = action(1, "D-104", 0)  # stamped at the second the run began
         board = run_example(pipeline=None, draft=None, compliance=None, actions=[row], run_started=T0 + 0.6,
                             extra=[ret("compliance-checker", PASS_104, 0.2)])
-        self.assertEqual([d["bot"] for d in card_of(board, "D-104")["decisions"]], ["compliance checker", "Head of Staff"])
+        self.assertEqual([d["bot"] for d in card_of(board, "D-104")["decisions"]], ["compliance checker", "Operations Manager"])
         board = run_example(pipeline=None, draft=None, compliance=None, actions=[row], run_started=T0 + 1.0)
         self.assertEqual(column_of(board, "D-104"), "unchecked")
 
@@ -392,7 +392,7 @@ class DealBoardTests(unittest.TestCase):
                     ret("pipeline-checker", PIPELINE, 10)]
         board = deal_board.build(DEALS, [row], [], [], timeline)
         self.assertEqual([d["bot"] for d in card_of(board, "D-104")["decisions"]],
-                         ["pipeline checker", "follow-up writer", "compliance checker", "Head of Staff", "you", "server"])
+                         ["pipeline checker", "follow-up writer", "compliance checker", "Operations Manager", "you", "server"])
 
     def test_pipeline_checker_real_format(self):
         text = (
@@ -434,6 +434,34 @@ class DealBoardTests(unittest.TestCase):
         self.assertEqual((d103[0]["section"], d103[0]["text"]), ("MISSING DATA", "missing data: settlement date"))
         self.assertEqual([column_of(board, d) for d in ("D-101", "D-102", "D-103", "D-105", "D-106", "D-107", "D-108")],
                          ["needs", "needs", "needs", "needs", "none", "unchecked", "unchecked"])
+
+    def test_a_system_gaps_section_changes_nothing_on_the_board(self):
+        gap = ("rule 9 | needs: valuation date | why: the CRM stores no valuation date, so rule 9 cannot be applied"
+               " | deals: D-102, D-107\n")
+        for gaps in ("SYSTEM GAPS\n- " + gap, "SYSTEM GAPS\n- none\n", "SYSTEM GAPS\nnone\n", "SYSTEM GAPS\n"):
+            with_gaps = run_example(pipeline=PIPELINE + "\n" + gaps)
+            self.assertEqual(with_gaps, run_example(), gaps)
+        card = card_of(run_example(pipeline=PIPELINE + "\nSYSTEM GAPS\n- " + gap), "D-102")  # named in the gap line
+        self.assertEqual((card["column"], card["decisions"]), ("unchecked", []))
+
+    def test_a_line_under_system_gaps_is_never_a_decision_on_a_deal(self):
+        text = PIPELINE + "\nSYSTEM GAPS\n- D-102 | needs: valuation date\n- D-107 | rule 9 | needs: valuation date\n"
+        board = run_example(pipeline=text)
+        self.assertEqual(said(card_of(board, "D-102")), [])
+        self.assertEqual(said(card_of(board, "D-107")), [])
+        self.assertEqual(board["counts"]["unchecked"], 6)  # D-104 needs action and D-108 has no action, as before
+
+    def test_a_system_gaps_section_after_a_real_report_leaves_every_decision_alone(self):
+        text = ("NEEDS ACTION\n- D-101 | Client 101 | docs-outstanding | rule 1: last contact 6 days ago | urgency normal"
+                " | message: chase the payslips\n\nNO ACTION\n- D-106 | Contact was yesterday.\n\n"
+                "MISSING DATA\n- D-103 | settlement date\n\n"
+                "SYSTEM GAPS\n- rule 9 | needs: valuation date | why: not stored | deals: D-102, D-107\n"
+                "agentId: ad1c91de408c6501d\n")
+        board = deal_board.build(DEALS, [], [], [], [ret("pipeline-checker", text, 10)])
+        self.assertEqual([column_of(board, d) for d in ("D-101", "D-102", "D-103", "D-106", "D-107")],
+                         ["needs", "unchecked", "needs", "none", "unchecked"])
+        self.assertEqual([len(card_of(board, d)["decisions"]) for d in ("D-101", "D-103", "D-106")], [1, 1, 1])
+        self.assertEqual(card_of(board, "D-103")["decisions"][0]["text"], "missing data: settlement date")
 
     def test_followup_writer_drafts_one_decision_per_block(self):
         text = (

@@ -11,7 +11,7 @@
 body{margin:0;background:var(--bg);color:var(--text);font:14px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
 button,input,textarea,select{font:inherit;color:inherit}
 header{display:flex;flex-wrap:wrap;align-items:center;gap:6px 14px;padding:5px 18px;border-bottom:1px solid var(--border);background:var(--panel);position:sticky;top:0;z-index:4;min-height:46px}
-header h1{font-size:15px;margin:0;font-weight:650;white-space:nowrap}
+header h1{font-size:15px;margin:0;font-weight:650;white-space:nowrap}header h1 a{color:inherit;text-decoration:none;border-radius:4px}header h1 a:hover{text-decoration:underline}
 .status{color:var(--muted);font-size:12.5px;text-align:right;flex:1 1 160px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .hbtns{display:flex;gap:14px;flex:none;margin-left:auto}
 header .btn,.pbadge,#usage{white-space:nowrap}#usage,#pstate{flex:none}  /* the header wraps as a whole; none of its parts wraps inside itself */
@@ -292,7 +292,63 @@ fieldset{border:1px solid var(--border);border-radius:8px;padding:8px 10px}legen
 .tclamp.open{display:block}
 .tmore{border:0;background:none;padding:0;margin-top:2px;color:var(--accent);cursor:pointer;font-size:12.5px;text-decoration:underline}
 .tmore[hidden]{display:none}
-/* Tickets 24/7 view: the status strip, the four ticket columns (the board's bcol/kcard look), the history, the settings card */
+/* Bot team: the hand-off box on the Team tab. A dev request goes from the bots to the dev team in five numbered steps: done steps get a check, the current one the accent colour (or its tone), later ones are muted. */
+.tdev{flex:1 1 100%}
+.tdev .tglabel{margin-bottom:8px;font-size:13px;font-weight:700;letter-spacing:.06em;color:var(--text)}
+.tdev .btn{padding:3px 11px;font-size:13px}
+.dt-accent{--sc:var(--accent)}.dt-good{--sc:var(--good)}.dt-warn{--sc:var(--warn)}.dt-bad{--sc:var(--bad)}.dt-blue{--sc:var(--blue)}.dt-none{--sc:var(--muted)}
+.tsteps{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:14px}
+.tstep{position:relative;display:flex;flex-direction:column;gap:6px;min-width:0;padding:10px 12px;background:var(--panel);border:1px solid var(--border);border-radius:10px;box-shadow:var(--shadow)}
+.tstep:not(:last-child)::after{content:"→";position:absolute;right:-14px;top:50%;width:14px;height:20px;margin-top:-10px;text-align:center;font-size:18px;line-height:20px;color:var(--muted);pointer-events:none}
+.tshead{display:flex;gap:4px 8px;align-items:center;flex-wrap:wrap}
+.tnum{flex:none;display:inline-flex;align-items:center;justify-content:center;width:26px;height:26px;border-radius:50%;border:2px solid var(--muted);font-size:14px;font-weight:700;line-height:1}
+.tlabel{font-size:15px}
+.tcap{font-size:13.5px;color:var(--muted);overflow-wrap:anywhere}
+.tcap a,.tdstat a,.tdtitle a,.tdlist a,.tdout a{color:var(--accent);font-weight:650}
+.tstag{color:var(--sc,var(--accent));border-color:var(--sc,var(--accent));font-weight:600}
+.tstep.done{border-color:color-mix(in srgb,var(--good) 45%,var(--border))}
+.tstep.done .tnum{background:var(--good);border-color:var(--good);color:var(--on-accent)}
+.tstep.now{border-color:var(--sc,var(--accent));box-shadow:0 0 0 1px var(--sc,var(--accent));background:color-mix(in srgb,var(--sc,var(--accent)) 9%,var(--panel))}
+.tstep.now .tnum{background:var(--sc,var(--accent));border-color:var(--sc,var(--accent));color:var(--on-accent)}
+.tstep.now .tcap{color:var(--text)}
+.tstep.later{background:var(--panel2);box-shadow:none}
+.tstep.later .tlabel{color:var(--muted)}.tstep.later .tnum{border-color:var(--border);color:var(--muted)}
+.tdstat{display:flex;gap:6px 10px;align-items:center;flex-wrap:wrap;margin-top:12px;font-size:15px;font-weight:600}
+.tddot{flex:none;width:10px;height:10px;border-radius:50%;background:var(--sc,var(--muted))}
+.tdtext{flex:1 1 280px;min-width:0;overflow-wrap:anywhere}
+.tdtext .mono{font-size:13.5px}
+.tdlink{border:0;background:none;padding:0;color:var(--accent);cursor:pointer;font:inherit;text-decoration:underline}
+.tdlink:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.tdhint{margin-top:4px}
+.tdtitle{display:flex;gap:4px 10px;align-items:baseline;flex-wrap:wrap;margin-top:6px;font-size:14.5px}
+.tdtitle b{min-width:0;overflow-wrap:anywhere}
+.tdlist{list-style:none;margin:6px 0 0;padding:0;font-size:13.5px}
+.tdlist li{display:flex;gap:4px 10px;align-items:center;flex-wrap:wrap;padding:4px 0;border-top:1px dashed var(--border)}
+.tdlist .tdt{flex:1 1 220px;min-width:0;overflow-wrap:anywhere}
+.tdout{display:flex;gap:4px 10px;align-items:center;flex-wrap:wrap;margin-top:4px}
+.tc-good{color:var(--good);border-color:var(--good)}
+.tdreq{border-left-color:var(--blue)}
+.tk-dev-request{--tk:var(--purple)}.tk-ticket-created{--tk:var(--good)}.tk-ticket-failed{--tk:var(--bad)}
+.tltbl tr.tk-ticket-created td,.tltbl tr.tk-ticket-failed td{background:color-mix(in srgb,var(--tk) 9%,transparent)}
+/* The Dev team org chart (the Dev team view and, compact, the Team tab): one box per role, top to bottom, titles big and the agent id small */
+#devTeamBtn.on{border-color:var(--accent);color:var(--accent);font-weight:600}
+.oc{display:flex;flex-direction:column;align-items:center;width:100%}
+.ocrow{display:flex;justify-content:center;width:100%}
+.oclink{flex:none;width:2px;height:22px;background:var(--muted)}
+.ocpair{display:flex;gap:10px;justify-content:center;flex-wrap:wrap;width:100%;max-width:640px;padding:9px;border:1px dashed var(--muted);border-radius:12px}
+.ocgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(175px,100%),1fr));gap:12px;width:100%}
+.ocbox{--oc:var(--accent);display:flex;flex-direction:column;gap:5px;flex:1 1 220px;min-width:0;max-width:340px;padding:10px 12px;background:var(--panel);border:1px solid var(--border);border-top:4px solid var(--oc);border-radius:10px;box-shadow:var(--shadow)}
+.ocgrid .ocbox{max-width:none}
+.oc-accent{--oc:var(--accent)}.oc-purple{--oc:var(--purple)}.oc-good{--oc:var(--good)}.oc-blue{--oc:var(--blue)}.oc-teal{--oc:var(--teal)}.oc-warn{--oc:var(--warn)}
+.octitle{font-size:16px;font-weight:700;overflow-wrap:anywhere}
+.ocwho{font-size:13px}.ocwho .mono{font-size:12.5px}
+.ocmodel{display:flex;gap:4px 8px;align-items:center;flex-wrap:wrap;font-size:13px}
+.ocsame{align-self:flex-start;font-size:12px;font-weight:600;color:var(--oc);border:1px solid var(--oc);border-radius:999px;padding:0 8px}
+.ocjob{font-size:13.5px;color:var(--text);overflow-wrap:anywhere}
+.oc-compact .ocbox{padding:7px 9px;gap:3px}.oc-compact .octitle{font-size:14.5px}.oc-compact .ocjob{font-size:12.5px}.oc-compact .oclink{height:14px}
+@media (max-width:1000px){.tsteps{grid-template-columns:repeat(3,minmax(0,1fr))}.tstep:nth-child(3)::after{display:none}}
+@media (max-width:640px){.tsteps{grid-template-columns:minmax(0,1fr)}.tstep:not(:last-child)::after{display:block;left:50%;right:auto;top:auto;bottom:-14px;width:14px;height:14px;margin:0 0 0 -7px;font-size:16px;line-height:14px;transform:rotate(90deg)}}
+/* Tickets view: the status strip, the four ticket columns (the board's bcol/kcard look), the history, the settings card */
 .kstrip{padding:12px 14px}
 .ktop{display:flex;gap:8px 14px;align-items:center;flex-wrap:wrap}
 .kstate{--kc:var(--muted);display:inline-flex;align-items:center;gap:8px;font-size:16px;font-weight:650;padding:3px 14px;border-radius:999px;border:1px solid var(--kc);color:var(--kc);background:color-mix(in srgb,var(--kc) 10%,var(--panel))}
@@ -341,7 +397,7 @@ header .btn{padding:4px 10px;font-size:13px}
 </style>
 </head>
 <body>
-<header><h1>Claude Orchestrator</h1><span id="pstate"></span><span class="status" id="status">loading...</span><span id="usage"></span><span class="hbtns"><button class="btn" id="presentBtn" aria-pressed="false" title="Mask client projects so the screen is safe to record">Presentation</button><button class="btn" id="teamBtn" title="Demo: a Head of Staff and specialist bots, with a person approving every message">Bot team</button><button class="btn" id="ticketsBtn" title="Jira tickets labelled for the agent run through the orchestrator around the clock; a person reviews every branch">Tickets 24/7</button><button class="btn" id="modelsBtn">Models</button></span></header>
+<header><h1><a href="./" id="homeLink" title="Home: the project list">Claude Orchestrator</a></h1><span id="pstate"></span><span class="status" id="status">loading...</span><span id="usage"></span><span class="hbtns"><button class="btn" id="presentBtn" aria-pressed="false" title="Mask client projects so the screen is safe to record">Presentation</button><button class="btn" id="teamBtn" title="Demo: an Operations Manager and specialist bots, with a person approving every message">Bot team</button><button class="btn" id="devTeamBtn" title="The dev team as an org chart: who does what when it builds a ticket">Dev team</button><button class="btn" id="ticketsBtn" title="Jira tickets labelled for the agent run through the orchestrator around the clock; a person reviews every branch">Tickets</button><button class="btn" id="modelsBtn">Models</button></span></header>
 <div class="layout">
   <aside><input class="search" id="search" placeholder="Filter projects"><div id="plist"></div></aside>
   <main id="main"><div class="intro"><h2>Pick a project</h2><p>Projects are the folders where you've used Claude Code. Select one to see its task plans, live agents, sessions and usage, or start a new task.</p></div></main>
@@ -394,7 +450,20 @@ function ago(t) {
 }
 const modelChip = m => m ? el("span", {class: "chip model " + ((m.match(/opus|sonnet|haiku|fable|mythos/) || ["x"])[0])}, m) : null;
 const statusChip = s => el("span", {class: "chip st-" + (s || "todo")}, (s || "todo").replace("-", " "));
-const typeChip = t => el("span", {class: "chip type-" + t}, t);
+// Role titles: what a person reads for each agent role. Display only: agent ids, agent files, config keys and behaviour keep the ids.
+// An id that is not here (general-purpose, Explore, main ...) shows as it is. The org chart (devChart) uses the same map.
+const ROLE_TITLES = {
+  planner: {title: "Architect / Team Lead", job: "Writes the plan (design, steps, risks, tests), runs the steps and sends review fixes back"},
+  "final-reviewer": {title: "QA Lead", job: "Signs off the whole change against the acceptance list"},
+  reviewer: {title: "Code Reviewer", job: "Checks every step"},
+  "senior-coder": {title: "Senior Developer", job: "Takes the risky steps and the ones sent back twice"},
+  coder: {title: "Mid Developer", job: "Builds the routine steps"},
+  scout: {title: "Researcher", job: "Maps the code before planning"},
+  "design-reviewer": {title: "Design Reviewer", job: "Checks UI work against the design"}};
+const roleId = id => { const k = String(id == null ? "" : id).replace(/_/g, "-"); return k === "high-risk-coder" ? "senior-coder" : k; };  // /api/roles keys use underscores, agent ids hyphens
+const roleOf = id => { const k = roleId(id); return Object.prototype.hasOwnProperty.call(ROLE_TITLES, k) ? ROLE_TITLES[k] : null; };
+const roleTitle = id => roleOf(id)?.title || String(id == null ? "" : id);
+const typeChip = t => { const r = roleOf(t); return el("span", {class: "chip type-" + t, title: r ? `${roleId(t)}: ${r.job}` : null}, r ? r.title : t); };
 const section = (title, ...kids) => el("section", {}, el("h3", {}, title), kids);
 function det(key, summary, ...kids) {
   const d = el("details", {open: S.open.has(key) || null}, el("summary", {}, summary), kids);
@@ -542,16 +611,16 @@ function planCard(p, n) {
     p.log.length ? det("log:" + (p.file || p.name), `Log (${p.log.length})`, el("ul", {class: "log"}, p.log.slice().reverse().map(l => el("li", {}, l)))) : null,
     p.text != null ? det("plan:" + (p.file || p.name), "Plan file", p.file ? el("div", {class: "path"}, p.file) : null, el("pre", {class: "plan"}, p.text)) : null);
 }
-function bars(obj) {
+function bars(obj, label) {  // label: how to print a key (the agent chart prints role titles; the id stays in the tooltip)
   const rows = Object.entries(obj || {}).sort((a, b) => b[1] - a[1]).slice(0, 8);
   const max = rows.length ? rows[0][1] : 1;
-  return rows.map(([k, v]) => el("div", {class: "brow"}, el("span", {class: "path", title: k}, k),
+  return rows.map(([k, v]) => el("div", {class: "brow"}, el("span", {class: "path", title: k}, label ? label(k) : k),
     el("div", {class: "b"}, el("div", {style: `width:${100 * v / max}%`})), el("span", {}, money(v))));
 }
 function usageView(u) {
   if (!u.total) return el("p", {class: "empty"}, "No usage in the last 7 days.");
   return [el("div", {class: "usage"},
-    el("div", {class: "card"}, el("div", {class: "small muted"}, "By agent"), bars(u.agent)),
+    el("div", {class: "card"}, el("div", {class: "small muted"}, "By role"), bars(u.agent, roleTitle)),
     el("div", {class: "card"}, el("div", {class: "small muted"}, "By model"), bars(u.model))),
     el("p", {class: "small muted"}, `Total ${money(u.total)} at API list prices, a proxy for plan usage. Your plan's real percentages are in Claude Code's /usage.`)];
 }
@@ -563,10 +632,10 @@ function qualityView(q) {
     el("span", {class: "small"}, statusChip(o.toLowerCase()), " x" + outcomes[o])));
   const rows = agents.map(a => el("tr", {}, el("td", {}, typeChip(a)), el("td", {}, outcomeChips(q.agents[a]))));
   const table = el("div", {class: "tblwrap"}, el("table", {},
-    el("thead", {}, el("tr", {}, ["Agent", "Outcomes"].map(h => el("th", {}, h)))),
+    el("thead", {}, el("tr", {}, ["Role", "Outcomes"].map(h => el("th", {}, h)))),
     el("tbody", {}, rows)));
   return [table,
-    q.fix_rate != null ? el("p", {class: "small muted"}, `Reviewers sent back ${Math.round(q.fix_rate * 100)}% of steps`) : null,
+    q.fix_rate != null ? el("p", {class: "small muted"}, `Code Reviewers sent back ${Math.round(q.fix_rate * 100)}% of steps`) : null,
     q.hint ? el("p", {class: "small"}, q.hint) : null];
 }
 function qualitySection(q) {
@@ -582,13 +651,13 @@ const verdictChip = v => el("span", {class: "chip st-" + word(v)}, v);  // PASS/
 // A card's face shows the outcome verdicts (OUTCOME_ORDER); the opened list shows every verdict (dispatched, note...).
 function boardCard(c, key) {
   const decs = c.decisions || [];
-  const holder = c.holder ? `${c.holder} ${c.status === "review" ? "checking" : "working"}` : null;
+  const holder = c.holder ? `${roleTitle(c.holder)} ${c.status === "review" ? "checking" : "working"}` : null;
   const card = el("div", {class: "kcard" + (S.open.has(key) ? " open" : "")});
   const head = el("button", {class: "khead", type: "button", "aria-expanded": S.open.has(key) ? "true" : "false",
     title: decs.length ? "Show what each agent decided on this step" : "No decisions logged for this step yet"},
     el("div", {class: "krow"}, el("b", {class: "sid"}, c.id), c.risk ? el("span", {class: "chip risk-" + word(c.risk)}, c.risk + " risk") : null),
     el("div", {class: "ktitle"}, c.title || "Step " + c.id),
-    el("div", {class: "krow"}, holder ? el("span", {class: "chip type-" + word(c.holder)}, holder) : null, OUTCOME_ORDER.includes(c.latest) ? verdictChip(c.latest) : null,
+    el("div", {class: "krow"}, holder ? el("span", {class: "chip type-" + word(c.holder), title: c.holder}, holder) : null, OUTCOME_ORDER.includes(c.latest) ? verdictChip(c.latest) : null,
       decs.length ? el("span", {class: "muted small"}, decs.length + (decs.length === 1 ? " decision" : " decisions")) : null));
   head.addEventListener("click", () => {  // opens and closes in place, so the board's scroll position and the keyboard focus stay put
     const open = card.classList.toggle("open");
@@ -596,7 +665,7 @@ function boardCard(c, key) {
     head.setAttribute("aria-expanded", open ? "true" : "false");
   });
   card.append(head, el("ul", {class: "kdec"}, decs.length ? decs.map(d => el("li", {},
-    el("div", {class: "krow"}, d.time ? el("span", {class: "mono muted"}, d.time) : null, el("b", {class: "small"}, d.who), verdictChip(d.verdict)),
+    el("div", {class: "krow"}, d.time ? el("span", {class: "mono muted"}, d.time) : null, el("b", {class: "small", title: d.who}, roleTitle(d.who)), verdictChip(d.verdict)),
     d.text ? el("div", {class: "kdtext"}, d.text) : null)) : el("li", {class: "muted"}, "No decisions logged for this step yet.")));
   return card;
 }
@@ -663,6 +732,7 @@ document.addEventListener("keydown", e => {
   if (PRES.confirm || PRES.note) { if (!PRES.busy) closePresentNote(); return; }
   if (document.querySelector(".modal-bg")) document.querySelector(".modal-bg").remove();
   else if ($("live")) closeLive();
+  else if (D.open && !S.drawer) closeDevTeam();
   else if (T.open && !S.drawer) { if (T.confirmReset) { T.confirmReset = false; renderTeam(); } else closeTeam(); }
   else if (K.open && !S.drawer) { if (K.confirm) { K.focus = "rel:" + K.confirm; K.confirm = null; renderTickets(); } else closeTickets(); }
   else closeDrawer();
@@ -782,7 +852,7 @@ async function openModels() {
   let settings = null;
   try { settings = await api("/api/settings"); } catch (e) { /* hide the Settings block below; roles still work */ }
   const rows = Object.entries(r.roles).map(([key, role]) => el("tr", {},
-    el("td", {}, el("b", {}, r.labels[key])),
+    el("td", {}, el("b", {}, roleOf(key) ? roleOf(key).title : r.labels[key]), el("div", {class: "small muted", title: "The agent id: the name in the agent files and the settings"}, roleId(key))),
     el("td", {}, el("select", {"data-role": key, "data-k": "model"}, options(r.models, role.model))),
     el("td", {}, el("select", {"data-role": key, "data-k": "effort"}, options(r.efforts, role.effort))),
     el("td", {class: "small muted title"}, r.info[key])));
@@ -795,7 +865,7 @@ async function openModels() {
       el("h3", {}, "Models"),
       el("p", {class: "small muted"}, "Which model and effort each role uses. Saving rewrites the agent files in ~/.claude/agents, and Claude Code picks the change up within seconds, in VS Code sessions and dashboard runs alike. Haiku ignores effort."),
       el("div", {class: "tblwrap"}, el("table", {}, el("thead", {}, el("tr", {}, ["Role", "Model", "Effort", "What it does"].map(h => el("th", {}, h)))), el("tbody", {}, rows))),
-      el("label", {}, "VS Code default model: the planner in your VS Code sessions (settings.json \"model\"; same as /model)", vs),
+      el("label", {}, `VS Code default model: the ${roleTitle("planner")} (planner) in your VS Code sessions (settings.json "model"; same as /model)`, vs),
       r.installed ? null : el("p", {class: "bad small"}, "The orchestrator isn't installed; run python cco.py install so agent files exist."),
       settings ? el("fieldset", {}, el("legend", {}, "Settings"),
         el("label", {class: "opt"}, notif, "Windows notifications"),
@@ -817,7 +887,7 @@ async function openModels() {
             try { await api("/api/settings", {notifications: notif.checked, commit_steps: commit.checked, queue_max_runs: q}); }
             catch (e) { return alert(e.message); }
           }
-          bg.remove(); setStatus("Models saved.");
+          bg.remove(); setStatus("Models saved."); ROLES.at = 0; if (D.open || T.open) loadRoles();  // the org charts show these models
         }}, "Save"))));
   document.body.append(bg);
 }
@@ -847,7 +917,7 @@ async function openNewTask() {
       el("fieldset", {}, el("legend", {}, "Mode"),
         el("label", {class: "opt"}, el("input", {type: "radio", name: "nt-mode", value: "plan", checked: true}), "Plan first; I approve before any code changes (recommended)"),
         el("label", {class: "opt"}, el("input", {type: "radio", name: "nt-mode", value: "full"}), "Plan and execute in one go")),
-      el("div", {class: "row2"}, el("label", {}, "Planner model for this run", pModel), el("label", {}, "Planner effort", pEffort)),
+      el("div", {class: "row2"}, el("label", {}, roleTitle("planner") + " model for this run", pModel), el("label", {}, roleTitle("planner") + " effort", pEffort)),
       el("p", {class: "small muted"}, "Workers and reviewers use the models set under Models."),
       el("label", {}, "Permissions", el("select", {id: "nt-pm"},
         el("option", {value: "auto"}, "auto: safe actions run, risky ones are refused (recommended)"),
@@ -991,7 +1061,7 @@ function renderLiveHead() {
   const tok = LIVE.agents.reduce((s, a) => s + Object.values(a.tokens || {}).reduce((x, y) => x + y, 0), 0);
   $("ltitle").textContent = r.title || LIVE.sid;
   fill($("lchips"), [r.paused ? statusChip("paused") : null, running ? statusChip("running") : null]);
-  $("lsum").textContent = `${running} running now${quiet ? `, ${quiet} quiet (long command)` : ""} | ${LIVE.agents.length} used so far (incl. planner) | ${fmtTok(tok)} tokens, ${money(LIVE.agents.reduce((s, a) => s + (a.cost || 0), 0))} for the whole run`;
+  $("lsum").textContent = `${running} running now${quiet ? `, ${quiet} quiet (long command)` : ""} | ${LIVE.agents.length} used so far (incl. ${roleTitle("planner")}) | ${fmtTok(tok)} tokens, ${money(LIVE.agents.reduce((s, a) => s + (a.cost || 0), 0))} for the whole run`;
   $("lpause").textContent = r.paused ? "Continue" : "Pause after current step";
 }
 function renderLanes() {
@@ -1053,7 +1123,7 @@ function renderFeedHead() {
   const files = {};
   for (const e of LIVE.events.values()) if (e.kind === "edit" && e.file && (!LIVE.filter || e.agent === LIVE.filter)) files[e.file] = (files[e.file] || 0) + 1;
   fill(head, [
-    agent ? el("div", {class: "actions"}, el("b", {}, `History: ${agent.type}${agent.description ? " - " + agent.description : ""}`),
+    agent ? el("div", {class: "actions"}, el("b", {}, `History: ${roleTitle(agent.type)}${agent.description ? " - " + agent.description : ""}`),
       el("button", {class: "btn", onclick: () => selectAgent(agent.id)}, "Show all agents")) : null,
     Object.keys(files).length ? el("div", {class: "files"}, Object.entries(files).map(([f, n]) => el("span", {class: "chip mono", title: f}, `${shortPath(f)} x${n}`))) : null]);
 }
@@ -1169,7 +1239,8 @@ const usd = v => "US$" + Number(v).toFixed(2);
 const clockOf = s => s ? String(s).replace("T", " ").slice(11, 19) : "";
 const TEAM_JOB_NAMES = {sweep: "Morning sweep", briefing: "Daily briefing"};
 // Readable names for the timeline kinds; a kind that is not here shows as the server wrote it.
-const TL_KINDS = {"change proposed": "Change proposed", "change applied": "Change applied", escalated: "Escalated", "call task": "Call task", "briefing saved": "Briefing saved"};
+const TL_KINDS = {"change proposed": "Change proposed", "change applied": "Change applied", escalated: "Escalated", "call task": "Call task", "briefing saved": "Briefing saved",
+  "dev-request": "Dev request", "ticket-created": "Ticket created", "ticket-failed": "Ticket failed"};
 const ESC_CHIP = {"failed-check": "tc-bad", guardrail: "tc-bad", "tool-error": "tc-bad", "needs-judgement": "tc-warn"};
 function stamp(s) {  // "Mon, 14 Dec, 09:12" in this PC's time; the demo database stores local time, the scheduler stores UTC
   const t = new Date(s);
@@ -1179,6 +1250,7 @@ function stamp(s) {  // "Mon, 14 Dec, 09:12" in this PC's time; the demo databas
 function openTeam() {
   if (T.open) return closeTeam();
   if (K.open) closeTickets();  // one overlay at a time; closing it puts the hash back, so the team view remembers the right way back
+  if (D.open) closeDevTeam();
   closeDrawer();  // an open run or session drawer (z 10) would sit on top of the team view (z 5)
   T.open = true; T.sig = "";
   T.prevHash = /(^#|&)team$/.test(location.hash) ? null : location.hash;  // restored as it was on close, including &r=
@@ -1203,6 +1275,7 @@ async function loadTeam(force) {
   clearTimeout(T.timer);
   if (!T.open) return;
   if (T.loading) { if (force) T.again = true; return; }  // the request in flight reschedules and repeats if asked to
+  loadRoles();  // the dev team chart under the hand-off box shows the role settings (asked for at most every 30 s)
   if (!document.hidden && !LIVE.sid) {
     T.loading = true;
     const mode = S.mode;
@@ -1232,11 +1305,11 @@ async function teamStart(job) {  // job: "sweep" or "briefing"
   renderTeam(); loadTeam(true);
 }
 // One press = one request: the key stays busy until the request ends, so a double click, or Enter then a click, sends once.
-// An error is kept on the key (shown on its card). done runs after a success.
+// An error is kept on the key (shown on its card). done(answer) runs after a success.
 async function teamAct(key, path, body, done) {
   if (T.busy.has(key)) return;
   T.err = ""; T.info = ""; T.busy.add(key); delete T.cardErr[key]; renderTeam();
-  try { await api(path, body); if (done) done(); }
+  try { const out = await api(path, body); if (done) done(out); }
   catch (e) { T.cardErr[key] = e.message; }
   T.busy.delete(key); renderTeam(); loadTeam(true);
 }
@@ -1257,10 +1330,19 @@ function teamResolve(id, note) {
 async function teamDecide(id, decision, note) {
   if (T.busy.has(id)) return;
   T.err = ""; T.busy.add(id); delete T.cardErr[id]; renderTeam();
-  try { await api("/api/team/decide", {id, decision, note: note || ""}); if (T.reject?.id === id) T.reject = null; }
+  try { const r = await api("/api/team/decide", {id, decision, note: note || ""}); if (T.reject?.id === id) T.reject = null; devOutcome(r, false); }
   catch (e) { T.cardErr[id] = e.message; }
   T.busy.delete(id); renderTeam(); loadTeam(true);
 }
+// After a dev request is approved, or its ticket retried: say at the top what happened to the Jira ticket. The approval stands either way.
+function devOutcome(r, retry) {
+  if (!r || r.kind !== "dev-request" || !["approved", "sent"].includes(r.status)) return;
+  if (r.ticket_error) { T.info = ""; T.err = (retry ? "The Jira ticket was still not created: " : "Approved, but the Jira ticket was not created: ") + r.ticket_error; }
+  else if (r.ticket_key) { T.err = ""; T.info = `Jira ticket ${r.ticket_key} created.`; }
+  else if (r.status === "approved") { T.info = ""; T.err = "Approved, but the Jira ticket was not created yet. Press Retry."; }
+}
+const teamDevRetry = id => teamAct("dev:" + id, "/api/team/dev-ticket", {id}, r => devOutcome(r, true));
+function teamGoTab(key) { T.tab = key; T.focus = ["data-ttab", key]; renderTeam(); }
 async function teamReset() {
   T.confirmReset = false; T.resetting = true; T.err = ""; T.info = ""; renderTeam();
   try {
@@ -1316,8 +1398,8 @@ function teamNow(d, waitN, bots) {
     el("span", {class: "muted small"}, "Press Run morning sweep or Run daily briefing to start one."), spendLine);
   let words, tone;
   if (TEAM_RUNNING.includes(run.status)) {
-    const w = bots.find(b => b.status === "working" && b.id !== "head-of-staff") || bots.find(b => b.status === "working");  // the specialist doing the work, else the Head of Staff
-    words = "Running: " + (w && w.name ? w.name : "Head of Staff") + " is working"; tone = "tn-run";
+    const w = bots.find(b => b.status === "working" && b.id !== "head-of-staff") || bots.find(b => b.status === "working");  // the specialist doing the work, else the Operations Manager
+    words = "Running: " + (w && w.name ? w.name : "Operations Manager") + " is working"; tone = "tn-run";
   } else if (["failed", "stopped", "interrupted", "paused"].includes(run.status)) {  // tested before the waiting cards: a run that failed after queueing drafts must say so on top
     words = "Run " + run.status + (waitN ? ` · ${waitN} waiting for you` : ""); tone = run.status === "paused" ? "tn-wait" : "tn-bad";
   } else if (waitN) { words = `Waiting for you: ${waitN} card${waitN === 1 ? "" : "s"}`; tone = "tn-wait"; }
@@ -1387,12 +1469,28 @@ function scheduleCard(s, busyRun) {
 }
 
 const isChange = a => a.kind === "change";
+const isDev = a => a.kind === "dev-request";  // a request to the dev team: approving it creates a Jira ticket, nothing is sent or applied
+const ruleChip = a => {  // purpose holds the rule, "rule 9"; no chip when the title already says it ("... (rule 9)")
+  const r = String(a.purpose || "").replace(/^rule\s*/i, "").trim(), flat = t => String(t || "").toLowerCase().replace(/\s+/g, " ");
+  return !r || flat(a.subject).includes("rule " + flat(r)) ? null : el("span", {class: "chip"}, "rule " + r);
+};
+function ticketLink(r) {  // the Jira key, as a link when the server gave an address (presentation mode gives none)
+  const key = String(r.ticket_key || ""), url = /^https?:\/\//i.test(String(r.ticket_url || "")) ? String(r.ticket_url) : "";
+  return !key ? null : url ? el("a", {href: url, target: "_blank", rel: "noopener noreferrer", title: "Open the ticket in Jira"}, key) : el("b", {}, key);
+}
+const devBusy = r => T.busy.has(r.id) || T.busy.has("dev:" + r.id);  // an approve (keyed by the request's id) or a Retry is in flight
+function devRetryBtn(r) {
+  const busy = T.busy.has("dev:" + r.id);
+  return el("button", {class: "btn", type: "button", disabled: busy || null, title: "Try to create the Jira ticket again", onclick: () => teamDevRetry(r.id)}, busy ? "Retrying..." : "Retry");
+}
 const changeText = a => `Change ${a.deal_id} ${a.field}: ${a.old_value || "(empty)"} → ${a.new_value || "(empty)"}`;  // e.g. "Change D-105 stage: submitted → conditional-approval"
 const purposeChip = a => a.purpose === "marketing" ? el("span", {class: "chip tc-warn", title: "A marketing message: it has to carry the opt-out text"}, "marketing") : null;
 
+const botBy = (id, dflt) => id === "head-of-staff" ? "the Operations Manager" : (id || dflt);  // its id stays head-of-staff; people read the title
 function approvalCard(a) {
-  const busy = T.busy.has(a.id), rejecting = T.reject?.id === a.id, change = isChange(a);
-  const check = change ? `Proposed by ${a.drafted_by || "unknown"}. The CRM is only changed after a person approves.`
+  const busy = T.busy.has(a.id), rejecting = T.reject?.id === a.id, change = isChange(a), dev = isDev(a);
+  const check = dev ? `Raised by ${botBy(a.drafted_by, "unknown")}. A Jira ticket is created only after a person approves.`
+    : change ? `Proposed by ${a.drafted_by || "unknown"}. The CRM is only changed after a person approves.`
     : `Drafted by ${a.drafted_by || "unknown"}, checked by ${a.checked_by || "unknown"}` + (a.check_note ? ": " + a.check_note : "");
   let controls;
   if (rejecting) {
@@ -1407,14 +1505,14 @@ function approvalCard(a) {
       el("button", {class: "btn", disabled: busy || null, onclick: () => { T.reject = null; renderTeam(); }}, "Cancel"));
   } else {
     controls = el("div", {class: "trow"},
-      el("button", {class: "btn primary", disabled: busy || null, onclick: () => teamDecide(a.id, "approve", "")}, "Approve"),
+      el("button", {class: "btn primary", disabled: busy || null, onclick: () => teamDecide(a.id, "approve", "")}, dev ? "Approve and create ticket" : "Approve"),
       el("button", {class: "btn danger", disabled: busy || null, onclick: () => { T.reject = {id: a.id, note: ""}; T.focus = ["data-reject-note", a.id]; renderTeam(); }}, "Reject"),
       busy ? el("span", {class: "muted small"}, "Saving...") : null);
   }
-  return el("div", {class: "card tcard" + (change ? " tchg" : "")},
-    el("div", {class: "ctitle"}, el("b", {}, a.deal_id + (a.client ? " " + a.client : "")), statusChip("pending"),
-      el("span", {class: "chip"}, change ? "CRM change" : a.channel), purposeChip(a), el("span", {class: "muted small"}, "#" + a.id)),
-    change ? null : el("div", {class: "small"}, el("span", {class: "muted"}, "To "), el("span", {class: "mono"}, a.recipient)),
+  return el("div", {class: "card tcard" + (change ? " tchg" : "") + (dev ? " tdreq" : "")},
+    el("div", {class: "ctitle"}, el("b", {}, dev ? "Dev request for the dev team" : a.deal_id + (a.client ? " " + a.client : "")), statusChip("pending"),
+      dev ? ruleChip(a) : [el("span", {class: "chip"}, change ? "CRM change" : a.channel), purposeChip(a)], el("span", {class: "muted small"}, "#" + a.id)),
+    change || dev ? null : el("div", {class: "small"}, el("span", {class: "muted"}, "To "), el("span", {class: "mono"}, a.recipient)),
     change || a.subject ? el("div", {class: "tsubj"}, change ? changeText(a) : a.subject) : null,
     el("div", {class: "pre tmsg"}, change ? [el("span", {class: "muted"}, "Reason: "), a.body] : a.body),
     el("div", {class: "small muted"}, check),
@@ -1422,7 +1520,25 @@ function approvalCard(a) {
     T.cardErr[a.id] ? el("div", {class: "bad small", role: "alert"}, T.cardErr[a.id]) : null);
 }
 
+// A decided dev request: the outcome of its Jira ticket is always on show (not inside the fold), with Retry when the ticket was not created.
+function devDecidedRow(a) {
+  const st = word(a.status), err = String(a.ticket_error || ""), key = "dev:" + a.id, when = clockOf(a.sent_at || a.decided_at);
+  const by = a.decided_by ? `${st === "rejected" ? "Rejected" : "Approved"} by ${a.decided_by}` : "";
+  const lost = st === "approved" && !a.ticket_key, making = lost && devBusy(a);  // approved, and no ticket yet (making: a request for it is in flight)
+  return el("div", {class: "tdone"},
+    det("team:" + a.id,
+      el("span", {class: "tsum"}, el("span", {class: "chip st-" + st}, st === "sent" ? "ticket created" : st), " ", el("b", {}, "#" + a.id), " ", ruleChip(a), " ", a.subject || "Dev request"),
+      el("div", {class: "pre tmsg"}, a.body),
+      el("div", {class: "small muted"}, `Raised by ${botBy(a.drafted_by, "unknown")}`),
+      el("div", {class: "small muted"}, [by, when ? "at " + when : "", a.decision_note ? "note: " + a.decision_note : ""].filter(Boolean).join(" | "))),
+    a.ticket_key ? el("div", {class: "small tdout"}, "Ticket ", ticketLink(a), " created")
+      : making ? el("div", {class: "small tdout"}, "Creating the Jira ticket...")
+      : lost ? el("div", {class: "small tdout"}, el("span", {class: "bad"}, "Approved, ticket not created" + (err ? ": " + err : " yet")), devRetryBtn(a)) : null,
+    T.cardErr[key] ? el("div", {class: "bad small", role: "alert"}, T.cardErr[key]) : null);
+}
+
 function decidedRow(a) {
+  if (isDev(a)) return devDecidedRow(a);
   const change = isChange(a);
   const by = a.decided_by ? `${a.status === "rejected" ? "Rejected" : "Approved"} by ${a.decided_by}` : "";
   const when = clockOf(a.applied_at || a.sent_at || a.decided_at);
@@ -1457,7 +1573,7 @@ function escalationCard(e) {
     el("div", {class: "ctitle"}, el("span", {class: "chip " + (ESC_CHIP[e.kind] || "")}, String(e.kind || "other").replace(/-/g, " ")),
       el("b", {}, e.deal_id ? e.deal_id + (e.client ? " " + e.client : "") : "Whole run"), el("span", {class: "muted small"}, "#" + e.id)),
     el("div", {class: "pre tmsg"}, e.reason),
-    el("div", {class: "small muted"}, `Raised by ${e.raised_by || "a bot"}` + (e.created_at ? " at " + stamp(e.created_at) : "") + ". A bot can't close this; a person has to."),
+    el("div", {class: "small muted"}, `Raised by ${botBy(e.raised_by, "a bot")}` + (e.created_at ? " at " + stamp(e.created_at) : "") + ". A bot can't close this; a person has to."),
     controls,
     T.cardErr[key] ? el("div", {class: "bad small", role: "alert"}, T.cardErr[key]) : null);
 }
@@ -1497,7 +1613,7 @@ function clampText(text, key) {
 function timelineTable(items) {
   if (!items.length) return el("p", {class: "empty"}, "Nothing yet. The handoffs between the bots and every approval appear here as they happen.");
   const rows = items.map((it, i) => {
-    const raw = /^[a-z]+( [a-z]+)*$/.test(it.kind || "") ? it.kind : "other";  // "handoff", or two words such as "change proposed"
+    const raw = /^[a-z]+([ -][a-z]+)*$/.test(it.kind || "") ? it.kind : "other";  // "handoff", or two words such as "change proposed" or "ticket-created"
     const kind = raw.replace(/ /g, "-");  // the CSS class
     const text = String(it.text || "");
     return el("tr", {class: "tk tk-" + kind},
@@ -1555,7 +1671,7 @@ function dealBoardSection(d) {
     total ? el("div", {class: "bscroll", id: "dscroll"}, el("div", {class: "bcols dcols"}, cols.filter(c => c.cards.length || c.key === "waiting").map(dealColumn))) : null);
 }
 
-// The Team tab: the bots from /api/team "bots" drawn as a flow (Head of Staff -> Pipeline checker -> Follow-up writer and Call-list writer
+// The Team tab: the bots from /api/team "bots" drawn as a flow (Operations Manager -> Pipeline checker -> Follow-up writer and Call-list writer
 // side by side -> Compliance checker), the Briefing writer on its own for the daily briefing job. A card opens that bot's decisions under the flow.
 // Every key of a bot may be missing (an older server, or a presentation-mode scrub that dropped it): the card just leaves that part out.
 const BOT_FLOW = [["head-of-staff"], ["pipeline-checker"], ["followup-writer", "call-list-writer"], ["compliance-checker"]];
@@ -1578,7 +1694,67 @@ function botCard(b) {
     b.summary ? el("div", {class: "tbsum"}, b.summary) : null,
     el("div", {class: "tbfoot small muted"}, (n ? `${n} decision${n === 1 ? "" : "s"}` : "No decisions") + (sel ? " shown below" : " ▸")));
 }
-function botFlow(bots) {
+// The hand-off box: how a dev request goes from the bots to the dev team, in five steps a first-time viewer can read left to right.
+// d.dev_requests (newest first) and d.dev_team come from /api/team; an older server has neither, and the box is left out.
+const DEV_STEPS = [["Bot finds a gap", "A rule needs something the CRM can't do"], ["You approve", "You (the CTO) approve the dev request in Waiting for you"],
+  ["Jira ticket", "Created when you approve"], ["Dev team builds it", "Architect, developers and reviewers work on a branch"],
+  ["Ready for review", "A person reviews and merges; nothing ships by itself"]];
+// Where one request is: steps done, the step happening now (0 = none), a colour (tone), the chip for the compact list, the status line (text), and Retry when the ticket is missing.
+function devPhase(r, team) {
+  const st = word(r.status), run = r.runner && typeof r.runner === "object" ? r.runner : null, rs = word(run?.state), err = String(r.ticket_error || "");
+  if (st === "pending") return {done: 1, now: 2, tone: "accent", chip: ["waiting for you", "tc-warn"],
+    text: [el("button", {class: "tdlink", type: "button", onclick: () => teamGoTab("waiting")}, "Waiting for you"), ": approve it to create the Jira ticket"]};
+  if (st === "rejected") return {done: 1, now: 2, tone: "bad", tag: "rejected", chip: ["rejected", "tc-bad"], text: "Rejected: no Jira ticket was created"};
+  if (st === "approved" && devBusy(r)) return {done: 2, now: 3, tone: "accent", tag: "creating", chip: ["creating ticket", "tc-blue"], text: "Creating the Jira ticket..."};  // an approve or Retry is in flight: no red flash on a refresh
+  if (st === "approved") return {done: 2, now: 3, tone: "bad", tag: "not created", chip: ["ticket not created", "tc-bad"], retry: true,  // approved and no ticket: with or without a stored reason (the app can stop between the two), Retry is the way on
+    text: err ? "Ticket not created: " + err : "Ticket not created yet"};
+  if (st !== "sent") return {done: 0, now: 0, tone: "none", chip: [st || "unknown", ""], text: "Status: " + (st || "unknown")};
+  const created = r.ticket_key ? ["Ticket ", ticketLink(r), " created"] : ["Ticket created"];
+  if (rs === "working") return {done: 3, now: 4, tone: "blue", chip: ["dev team working", "tc-blue"],
+    text: run.branch ? ["Dev team working on branch ", el("span", {class: "mono"}, String(run.branch))] : "Dev team working on it"};
+  if (rs === "waiting-limit") return {done: 3, now: 4, tone: "warn", chip: ["waiting for the usage limit", "tc-warn"], text: "Dev team waiting for the usage limit"};
+  if (rs === "review") return {done: 4, now: 5, tone: "good", chip: ["in review", "tc-purple"], text: "In Review: the branch is ready for a person"};
+  if (rs === "blocked") return {done: 3, now: 4, tone: "bad", tag: "needs a person", chip: ["needs a person", "tc-bad"], text: "Needs a person" + (run.note ? ": " + run.note : "")};
+  return team.watcher_on
+    ? {done: 3, now: 4, tone: "accent", tag: "queued", chip: ["queued", "tc-blue"], text: [...created, ": queued for the dev team"]}
+    : {done: 3, now: 0, tone: "warn", chip: ["ticket created", "tc-good"], text: [...created, ": the ticket runner is off"]};
+}
+function devStep3(r, team) {  // the Jira step's caption: the ticket once there is one
+  if (r && r.ticket_key) return [ticketLink(r), " created" + (team.project_key ? " in " + team.project_key : "") + (team.label ? ", label " + team.label : "")];
+  const st = r ? word(r.status) : "";
+  return st === "rejected" ? "No ticket: the request was rejected" : st === "approved" ? (devBusy(r) ? "Being created now" : "Not created yet") : "Created when you approve";
+}
+function devSteps(r, team) {
+  const ph = r ? devPhase(r, team) : null;
+  return el("ol", {class: "tsteps"}, DEV_STEPS.map(([label, caption], i) => {
+    const n = i + 1, state = !ph ? "idle" : n <= ph.done ? "done" : n === ph.now ? "now" : "later";
+    return el("li", {class: `tstep ${state} dt-${ph && ph.tone || "accent"}`, "aria-current": state === "now" ? "step" : null, title: state === "done" ? "Done" : state === "now" ? "Happening now" : null},
+      el("div", {class: "tshead"}, el("span", {class: "tnum"}, state === "done" ? "✓" : String(n)), el("b", {class: "tlabel"}, label),
+        state === "now" ? el("span", {class: "chip tstag"}, ph.tag || "now") : null),
+      el("div", {class: "tcap"}, n === 3 ? devStep3(r, team) : caption));
+  }));
+}
+function devRow(r, team) {  // one earlier request, compact
+  const ph = devPhase(r, team);
+  return el("li", {}, el("span", {class: "chip " + ph.chip[1]}, ph.chip[0]), el("span", {class: "tdt"}, r.subject || "(no title)"), ruleChip(r), ticketLink(r),
+    ph.retry ? devRetryBtn(r) : null,
+    T.cardErr["dev:" + r.id] ? el("div", {class: "bad small", role: "alert", style: "flex-basis:100%"}, T.cardErr["dev:" + r.id]) : null);
+}
+function devTeamBox(d) {
+  if (!d || (!Array.isArray(d.dev_requests) && !(d.dev_team && typeof d.dev_team === "object"))) return null;
+  const rows = (Array.isArray(d.dev_requests) ? d.dev_requests : []).filter(r => r && typeof r === "object" && r.id != null);
+  const team = d.dev_team && typeof d.dev_team === "object" ? d.dev_team : {}, r = rows[0] || null;
+  const ph = r ? devPhase(r, team) : {tone: "none", text: "No dev requests yet. The Operations Manager raises one when a rule needs something the CRM can't do."};
+  return el("div", {class: "tgroup tdev", role: "region", "aria-label": "Hand-off to the dev team"},
+    el("div", {class: "tglabel"}, "HAND-OFF TO THE DEV TEAM"),
+    devSteps(r, team),
+    el("div", {class: "tdstat dt-" + ph.tone}, el("span", {class: "tddot"}), el("span", {class: "tdtext"}, ph.text), ph.retry ? devRetryBtn(r) : null),
+    r && T.cardErr["dev:" + r.id] ? el("div", {class: "bad small", role: "alert"}, T.cardErr["dev:" + r.id]) : null,
+    team.jira_ready === false ? el("div", {class: "small muted tdhint"}, "Connect Jira in Tickets to send dev requests") : null,
+    r ? el("div", {class: "tdtitle"}, el("span", {class: "muted small"}, "Latest request"), el("b", {}, r.subject || "(no title)"), ruleChip(r)) : null,
+    rows.length > 1 ? [el("div", {class: "tglabel", style: "margin-top:12px"}, "Earlier requests"), el("ul", {class: "tdlist"}, rows.slice(1, 5).map(x => devRow(x, team)))] : null);
+}
+function botFlow(bots, extra) {
   const by = new Map(bots.map(b => [String(b.id), b]));
   const stages = BOT_FLOW.map(ids => ids.map(i => by.get(i)).filter(Boolean)).filter(s => s.length);
   const flow = el("div", {class: "tflow"});
@@ -1589,7 +1765,8 @@ function botFlow(bots) {
   const side = by.get(BOT_SIDE), known = new Set([...BOT_FLOW.flat(), BOT_SIDE]), others = bots.filter(b => !known.has(String(b.id)));
   return [el("div", {class: "tflowwrap"},
     stages.length ? el("div", {class: "tgroup"}, el("div", {class: "tglabel"}, "morning sweep job"), flow) : null,
-    side ? el("div", {class: "tside"}, el("div", {class: "tglabel"}, "daily briefing job"), botCard(side)) : null),
+    side ? el("div", {class: "tside"}, el("div", {class: "tglabel"}, "daily briefing job"), botCard(side)) : null,
+    extra),  // the hand-off box, on its own row under the two jobs
     others.length ? el("div", {class: "tcards", style: "margin-top:12px"}, others.map(botCard)) : null];
 }
 function botDetail(bots) {
@@ -1611,9 +1788,9 @@ function botDetail(bots) {
         rule ? el("span", {class: "chip"}, "rule " + rule) : null, x.text ? el("div", {class: "kdtext"}, x.text) : null);
     })) : el("p", {class: "empty"}, none));
 }
-function teamBotsTab(bots) {
+function teamBotsTab(bots, d) {
   if (!bots.length) return section("Bots", el("p", {class: "empty"}, "The list of bots is not available from this server. Restart the dashboard to load the newer version."));
-  return section("Who does what", ...botFlow(bots), botDetail(bots));
+  return section("Who does what", ...botFlow(bots, [devTeamBox(d), devOrgBox()]), botDetail(bots));
 }
 
 // Rules tab: where each bot's prompt and rules live on disk, then the file list and the outbox. A bot without the keys is left out.
@@ -1655,7 +1832,7 @@ function teamPanel(d, c) {
   let kids;
   if (T.tab === "waiting") {
     kids = [section(`Approvals (${pending.length} waiting)`, pending.length ? el("div", {class: "tcards"}, pending.map(approvalCard))
-        : el("p", {class: "empty"}, running ? "Nothing waiting yet. Drafts and CRM change proposals appear here once they pass the checks." : "Nothing waiting for approval.")),
+        : el("p", {class: "empty"}, running ? "Nothing waiting yet. Drafts and CRM change proposals appear here once they pass the checks, and dev requests as soon as they are raised." : "Nothing waiting for approval.")),
       section(`Needs a person (${escs.length})`, escs.length ? el("div", {class: "tcards"}, escs.map(escalationCard))
         : el("p", {class: "empty"}, "Nothing. When a bot hits an error or a check fails twice, it stops and asks here."))];
   } else if (T.tab === "board") {
@@ -1677,7 +1854,7 @@ function teamPanel(d, c) {
         rules.map(p => el("div", {class: "trule"}, el("span", {class: "mono"}, p), copyBtn(p)))),
         d.outbox ? el("div", {class: "trule"}, el("span", {class: "small muted"}, "Outbox folder"), el("span", {class: "mono"}, d.outbox), copyBtn(d.outbox)) : null)];
   } else {
-    kids = [teamBotsTab(bots)];
+    kids = [teamBotsTab(bots, d)];
   }
   return el("div", {class: "tpanel", role: "tabpanel", id: "tpanel", tabindex: "0", "aria-labelledby": "ttab-" + T.tab}, kids);
 }
@@ -1687,7 +1864,7 @@ function renderTeam() {
   if (!root) return;
   const running = teamRunning(), arr = v => Array.isArray(v) ? v : [];
   const pending = d ? arr(d.actions).filter(a => a && a.status === "pending").sort((x, y) => x.id - y.id) : [];
-  const escs = arr(d?.escalations), calls = arr(d?.call_tasks), alerts = arr(d?.alerts), scheds = arr(d?.schedules);
+  const escs = arr(d?.escalations), calls = arr(d?.call_tasks), alerts = arr(d?.alerts), scheds = arr(d?.schedules), devs = arr(d?.dev_requests);
   const bots = arr(d?.bots).filter(b => b && typeof b === "object" && b.id != null);
   if (d) {  // a card that is gone (decided somewhere else) can't show its error or input box any more: say it at the top instead
     const there = key => {
@@ -1696,6 +1873,7 @@ function renderTeam() {
       if (kind === "esc") return escs.some(e => String(e.id) === id);
       if (kind === "call") return calls.some(c => String(c.id) === id);
       if (kind === "alert") return id === "all" ? alerts.length > 1 : alerts.some(a => String(a.id) === id);
+      if (kind === "dev") return devs.some(r => r && String(r.id) === id) || arr(d.actions).some(a => a && a.kind === "dev-request" && String(a.id) === id);
       return kind === "sched" && scheds.some(s => s.id === id);
     };
     for (const key of Object.keys(T.cardErr)) if (!there(key)) { T.err = T.cardErr[key]; delete T.cardErr[key]; }
@@ -1714,7 +1892,7 @@ function renderTeam() {
     title: running ? "A team run is already running" : null, onclick: () => teamStart(job)}, T.starting === job ? "Starting..." : label);
   const header = el("div", {class: "phead"},
     el("div", {}, el("h2", {}, "Bot team"),
-      el("div", {class: "muted small"}, "A Head of Staff and specialist bots run the morning sweep and the daily briefing. A person approves every message and CRM change.")),
+      el("div", {class: "muted small"}, "An Operations Manager and specialist bots run the morning sweep and the daily briefing. A person approves every message and CRM change.")),
     el("div", {class: "actions"},
       startBtn("sweep", "Run morning sweep", true), startBtn("briefing", "Run daily briefing", false),
       T.confirmReset
@@ -1726,7 +1904,8 @@ function renderTeam() {
     T.err ? el("div", {class: "bad small", role: "alert"}, T.err) : null,
     T.info ? el("div", {class: "good small"}, T.info) : null];
   fill(root, [header,
-    el("div", {class: "tbanner", title: "Sent messages are written to a local outbox folder"}, "Demo data: fictional clients. Nothing leaves this PC."),
+    el("div", {class: "tbanner", title: "Sent messages are written to a local outbox folder. An approved dev request creates a ticket in Jira."},
+      "Demo data: fictional clients. Nothing leaves this PC, except a dev ticket you approve, which goes to Jira."),
     msgs, d ? alertsStrip(alerts) : null,
     d ? teamNow(d, waitN, bots) : el("p", {class: "muted"}, T.loadErr ? "" : "Loading..."),
     d ? teamTabs(waitN) : null, d ? teamPanel(d, {pending, escs, calls, bots, scheds, running}) : null]);
@@ -1745,7 +1924,88 @@ function renderTeam() {
   }
 }
 
-// ---------------------------------------------------------------- tickets 24/7
+// ---------------------------------------------------------------- dev team org chart
+// The agents that build a task or a Jira ticket, drawn as an org chart. Titles and jobs come from ROLE_TITLES; the model and effort are the current role settings
+// from /api/roles (read-only, and open in presentation mode too). Display only: nothing here changes a role, an agent file or a setting.
+const D = {open: false, prevHash: null};
+const ROLES = {data: null, sig: "", err: "", at: 0, loading: false};  // at: when the settings were last asked for (not more often than every 30 s unless forced)
+async function loadRoles(force) {
+  if (ROLES.loading || (!force && Date.now() - ROLES.at < 30000)) return;
+  ROLES.loading = true;
+  const mode = S.mode;
+  try { const r = await api("/api/roles"); if (mode === S.mode) { ROLES.data = r && r.roles && typeof r.roles === "object" ? r.roles : null; ROLES.err = ""; } }
+  catch (e) { if (mode === S.mode) ROLES.err = e.message; }
+  ROLES.at = Date.now(); ROLES.loading = false;
+  const sig = JSON.stringify([ROLES.data, ROLES.err]);
+  if (sig === ROLES.sig) return;  // nothing new: no redraw
+  ROLES.sig = sig;
+  if (D.open) renderDevTeam();
+  if (T.open && T.data) renderTeam();
+}
+const roleSetting = (roles, id) => roles && roles[id === "senior-coder" ? "high_risk_coder" : String(id).replace(/-/g, "_")] || null;
+// Top to bottom. person: no agent behind it. same: the Architect and the Team Lead are one agent, the planner.
+const DEV_CHART = [
+  [{title: "CTO / Head of Engineering", job: "Sets the tasks, approves plans and dev requests, and merges", person: true, tone: "accent"}],
+  [{role: "planner", title: "Architect", job: "Writes the plan: design, steps, risks, tests", same: true, tone: "purple"},
+    {role: "planner", title: "Team Lead", job: "Runs the steps and sends review fixes back", same: true, tone: "purple"}],
+  [{role: "final-reviewer", tone: "good"}, {role: "reviewer", tone: "purple"}, {role: "senior-coder", tone: "blue"}, {role: "coder", tone: "blue"},
+    {role: "scout", tone: "teal"}, {role: "design-reviewer", tone: "warn"}]];
+function orgBox(o, roles) {
+  const r = o.role ? roleOf(o.role) : null, set = o.role ? roleSetting(roles, o.role) : null;
+  const model = !o.role ? null : set && set.model
+    ? el("div", {class: "ocmodel"}, modelChip(String(set.model)), set.model === "haiku" || !set.effort ? null : el("span", {class: "small"}, "effort " + set.effort))
+    : el("div", {class: "ocmodel small muted"}, roles ? "model not set" : "model not shown");
+  return el("div", {class: "ocbox oc-" + o.tone, "data-role": o.role || "you"},
+    el("div", {class: "octitle"}, o.title || r.title),
+    el("div", {class: "ocwho"}, o.person ? el("b", {}, "You") : [el("span", {class: "muted"}, "Agent: "), el("span", {class: "mono"}, o.role)]),
+    model,
+    o.same ? el("div", {class: "ocsame"}, "same agent (planner)") : null,
+    el("div", {class: "ocjob"}, o.job || r.job));
+}
+function devChart(roles, compact) {
+  const [top, mid, low] = DEV_CHART;
+  return el("div", {class: "oc" + (compact ? " oc-compact" : ""), role: "group", "aria-label": "Dev team org chart"},
+    el("div", {class: "ocrow"}, top.map(o => orgBox(o, roles))),
+    el("div", {class: "oclink", "aria-hidden": "true"}),
+    el("div", {class: "ocpair"}, mid.map(o => orgBox(o, roles))),
+    el("div", {class: "oclink", "aria-hidden": "true"}),
+    el("div", {class: "ocgrid"}, low.map(o => orgBox(o, roles))));
+}
+function devOrgBox() {  // the compact chart under the hand-off box on the Team tab
+  return el("div", {class: "tgroup tdev", role: "region", "aria-label": "The dev team"}, el("div", {class: "tglabel"}, "THE DEV TEAM: WHO DOES WHAT"), devChart(ROLES.data, true));
+}
+function renderDevTeam() {
+  const root = $("dwrap");
+  if (!root) return;
+  fill(root, [el("div", {class: "phead"}, el("div", {},
+      el("h2", {}, "Dev team"),
+      el("div", {class: "muted small"}, "Who does what when the dev team builds a task or a Jira ticket. You set the work and approve; the Architect plans it, the Team Lead runs the steps, and developers and reviewers build and check it. Nothing is merged without you."))),
+    ROLES.err && !ROLES.data ? el("div", {class: "small muted", role: "status"}, "The models are not available right now, so the chart shows the roles only.") : null,
+    el("div", {class: "card"}, devChart(ROLES.data, false)),
+    el("p", {class: "small muted"}, "Models and effort are the current settings under Models. The titles are display names: the agent id (planner, coder, reviewer ...) is in each box.")]);
+}
+function openDevTeam() {
+  if (D.open) return closeDevTeam();
+  if (T.open) closeTeam();  // one overlay at a time
+  if (K.open) closeTickets();
+  closeDrawer();
+  D.open = true;
+  D.prevHash = /(^#|&)devteam$/.test(location.hash) ? null : location.hash;
+  $("devTeamBtn").classList.add("on");
+  document.body.append(el("div", {class: "teamview", id: "devteam"}, el("div", {class: "twrap", id: "dwrap"})));
+  history.replaceState(null, "", "#devteam");
+  renderDevTeam(); loadRoles(true);
+}
+function closeDevTeam() {
+  D.open = false;
+  $("devTeamBtn").classList.remove("on");
+  $("devteam")?.remove();
+  const back = D.prevHash != null ? D.prevHash : S.current ? "#p=" + encodeURIComponent(S.current) : "";
+  history.replaceState(null, "", location.pathname + location.search + back);
+}
+$("devTeamBtn").addEventListener("click", openDevTeam);
+
+// ---------------------------------------------------------------- tickets
 // The ticket watcher's view: Jira tickets labelled for the agent become orchestrator runs in an agent copy of the target repo.
 // Everything from /api/tickets is shown through el()/textContent; nothing from the API is parsed as markup.
 // K.busy holds one key per request in flight ("toggle", "check", "test", "save", "ack:3", "ack:all", "rel:LANE-1"); K.cardErr uses the same keys.
@@ -1800,11 +2060,12 @@ function kTick() { for (const n of document.querySelectorAll("#kwrap [data-kt]")
 function openTickets() {
   if (K.open) return closeTickets();
   if (T.open) closeTeam();  // one overlay at a time; closing it puts the hash back first
+  if (D.open) closeDevTeam();
   closeDrawer();
   K.open = true; K.sig = "";
   K.prevHash = /(^#|&)tickets$/.test(location.hash) ? null : location.hash;  // restored as it was on close, including &r=
   $("ticketsBtn").classList.add("on");
-  document.body.append(el("div", {class: "teamview kview", id: "tickets"}, el("div", {class: "twrap", id: "kwrap", role: "region", "aria-label": "Tickets 24/7"}, el("p", {class: "muted"}, "Loading..."))));
+  document.body.append(el("div", {class: "teamview kview", id: "tickets"}, el("div", {class: "twrap", id: "kwrap", role: "region", "aria-label": "Tickets"}, el("p", {class: "muted"}, "Loading..."))));
   history.replaceState(null, "", "#tickets");
   K.clock = setInterval(kTick, 1000);
   loadTickets(true);
@@ -2116,7 +2377,7 @@ function renderTickets() {
     K.info ? el("div", {class: "good small", role: "status"}, K.info) : null];
   fill(root, [
     el("div", {class: "phead"}, el("div", {},
-      el("h2", {}, "Tickets 24/7", PRES.on ? [" ", el("span", {class: "pbadge", style: "font-size:12px;vertical-align:3px"}, el("span", {class: "pdot"}), "Presentation mode: settings hidden")] : null),
+      el("h2", {}, "Tickets", PRES.on ? [" ", el("span", {class: "pbadge", style: "font-size:12px;vertical-align:3px"}, el("span", {class: "pdot"}), "Presentation mode: settings hidden")] : null),
       el("div", {class: "muted small", style: "max-width:900px"},
         `Takes Jira tickets labelled "${label}" from ${cfg.project_key || "the project set in Settings"}, runs each one through the orchestrator in an agent copy of ${target || "the target repo"}, and moves the ticket when it's done. A person reviews every branch; nothing is pushed or merged.`))),
     msgs, d ? kAlerts(alerts) : null,
@@ -2196,10 +2457,28 @@ function resetView() {
   S.current = null; S.detail = null; S.sig = ""; S.plan = null; S.planShown = null; S.board = null; S.boardErr = ""; S.projects = [];
   if (T.open) { T.prevHash = ""; T.sig = ""; T.data = null; T.loadErr = ""; renderTeam(); loadTeam(true); }  // the other mode's team data (home paths, timeline text) must not stay on screen
   if (K.open) { K.prevHash = ""; K.sig = ""; K.data = null; K.loadErr = ""; K.seq++; K.form = null; K.dirty = false; K.test = null; K.confirm = null; K.cardErr = {}; K.err = ""; K.info = ""; renderTickets(); loadTickets(true); }  // same for the ticket data (paths, account name, ticket text)
-  history.replaceState(null, "", location.pathname + location.search + (T.open ? "#team" : K.open ? "#tickets" : ""));
+  ROLES.data = null; ROLES.sig = ""; ROLES.err = ""; ROLES.at = 0;
+  if (D.open) { D.prevHash = ""; renderDevTeam(); loadRoles(true); }  // the chart's settings come from the other mode's answer: ask again
+  history.replaceState(null, "", location.pathname + location.search + (T.open ? "#team" : K.open ? "#tickets" : D.open ? "#devteam" : ""));
   renderProjects();
   $("main").replaceChildren(INTRO);
 }
+// The header title: home is the project list with no project open. Closes any open view; a modified click (new tab) is left to the browser.
+function goHome(ev) {
+  if (ev && (ev.ctrlKey || ev.metaKey || ev.shiftKey || ev.button === 1)) return;
+  if (ev) ev.preventDefault();
+  if (T.open) closeTeam();
+  if (K.open) closeTickets();
+  if (D.open) closeDevTeam();
+  closeDrawer(); closeLive();
+  S.current = null; S.detail = null; S.sig = ""; S.plan = null; S.planShown = null; S.board = null; S.boardErr = "";
+  history.replaceState(null, "", location.pathname + location.search);
+  renderProjects();
+  $("main").replaceChildren(INTRO);
+  window.scrollTo(0, 0);
+}
+$("homeLink").href = location.pathname + location.search;
+$("homeLink").addEventListener("click", goHome);
 // Reads the switch from the server; true when it changed since the last read (another tab or the command line may flip it).
 async function loadSettings() {
   let s;
@@ -2244,6 +2523,7 @@ setInterval(async () => {
   const wantModels = /(^#|&)models$/.test(hash);
   const wantTeam = /(^#|&)team$/.test(hash);
   const wantTickets = /(^#|&)tickets$/.test(hash);
+  const wantDevTeam = /(^#|&)devteam$/.test(hash);
   const m = hash.match(/p=([^&]+)/);
   const run = hash.match(/r=([0-9a-f]{12})/);
   const liveSid = hash.match(/s=([0-9a-f-]{36})/);
@@ -2264,6 +2544,7 @@ setInterval(async () => {
   if (wantModels) openModels();
   if (wantTeam) openTeam();
   else if (wantTickets) openTickets();
+  else if (wantDevTeam) openDevTeam();
 })();
 </script>
 </body>

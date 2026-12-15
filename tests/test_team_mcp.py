@@ -20,7 +20,7 @@ from team import mcp_server  # noqa: E402
 from team import tool_names  # noqa: E402
 
 RUN = "run-mcp"
-TOOLS = sorted(tool_names.TOOLS)  # all 14, the same list the dashboard's --allowedTools is built from
+TOOLS = sorted(tool_names.TOOLS)  # all 15, the same list the dashboard's --allowedTools is built from
 SIGN = "Demo Broker"
 
 
@@ -340,9 +340,10 @@ class LoggingTests(McpTestCase):
         mcp_server.t_pipeline_summary()
         mcp_server.t_save_briefing("Title", "Body")
         mcp_server.t_save_call_task("D-101", "reason", "points")
+        mcp_server.t_raise_dev_request("Add a valuation date to deals", "problem", "change", "acceptance")
         mcp_events = [e["event"] for e in loan_crm.get_log(self.conn, RUN) if e["actor"] == "mcp"]
         self.assertEqual(mcp_events, ["escalate", "propose_change", "apply_change", "pipeline_summary",
-                                      "save_briefing", "save_call_task"])
+                                      "save_briefing", "save_call_task", "raise_dev_request"])
 
     def test_a_refused_new_tool_call_is_logged_with_its_error(self):
         mcp_server.t_apply_change(99)
@@ -618,8 +619,139 @@ class NewToolTests(McpTestCase):
 
     def test_there_is_no_tool_that_resolves_an_escalation_or_decides_an_action(self):
         names = {t.name for t in asyncio.run(mcp_server.mcp.list_tools())}
-        for forbidden in ("resolve_escalation", "decide", "mark_call_done", "approve_action"):
+        for forbidden in ("resolve_escalation", "decide", "mark_call_done", "approve_action",
+                          "mark_ticket", "mark_ticket_error", "create_ticket"):
             self.assertNotIn(forbidden, names)
+
+
+class DevRequestToolTests(McpTestCase):
+    def raise_(self, **kw):
+        args = dict(title="Add a valuation date to deals (rule 9)",
+                    problem="Rule 9 needs the date of the lender's valuation and the CRM holds none.",
+                    suggested_change="Add a valuation_date column to deals and show it in get_deal.",
+                    acceptance="A deal can store a valuation date and list_deals returns it.",
+                    rule="rule 9", deal_ids="D-102, D-107")
+        args.update(kw)
+        return mcp_server.t_raise_dev_request(**args)
+
+    def test_a_valid_request_is_queued_for_a_person(self):
+        out = self.raise_()
+        self.assertEqual(out, {"action_id": 1, "status": "pending",
+                               "message": "Raised. A person approves it in the dashboard, which then creates the Jira "
+                                          "ticket for the dev team. You do not send, apply or wait for it."})
+        a = loan_crm.list_actions(self.conn, run_id=RUN)[0]
+        self.assertEqual((a["kind"], a["status"], a["run_id"], a["drafted_by"]),
+                         ("dev-request", "pending", RUN, "head-of-staff"))
+        self.assertEqual((a["subject"], a["channel"], a["recipient"], a["deal_id"]),
+                         ("Add a valuation date to deals (rule 9)", "dev", "dev team", ""))
+        for section in ("Problem:\n", "\n\nSuggested change:\n", "\n\nAcceptance:\n", "\n\nDeals affected: D-102, D-107"):
+            self.assertIn(section, a["body"])
+
+    def test_rule_and_deal_ids_are_optional(self):
+        out = mcp_server.t_raise_dev_request("Add a valuation date to deals", "Problem text.", "Change text.",
+                                             "Acceptance text.")
+        self.assertEqual(out["action_id"], 1)
+        a = loan_crm.list_actions(self.conn)[0]
+        self.assertEqual(a["purpose"], "")
+        self.assertNotIn("Deals affected", a["body"])
+
+    def test_bad_input_comes_back_as_an_error_and_queues_nothing(self):
+        self.assertIn("title", self.raise_(title="Fix")["error"])
+        self.assertEqual(self.raise_(deal_ids="D-999"), {"error": "unknown deal D-999"})
+        self.assertIn("problem", self.raise_(problem="")["error"])
+        self.assertIn("rule", self.raise_(rule="r" * 41)["error"])
+        self.assertEqual(loan_crm.list_actions(self.conn), [])
+
+    def test_client_names_and_contact_details_are_refused(self):
+        privacy = ("dev tickets leave this PC: name deals by id (like D-101), never client names or contact details")
+        for text in ("Priya Nandakumar needs it", "Write to someone@example.com", "Ring 0412 345 678",
+                     "Ring 0400 000 101", "grace liu's file"):
+            with self.subTest(text=text):
+                self.assertEqual(self.raise_(problem=text), {"error": privacy})
+        self.assertEqual(loan_crm.list_actions(self.conn), [])
+
+    def test_a_duplicate_title_and_the_run_cap_are_refused(self):
+        self.raise_()
+        self.assertEqual(self.raise_(title="ADD A VALUATION DATE  to deals (rule 9)"),
+                         {"error": "a dev request with this title is already open (#1, pending)"})
+        self.raise_(title="Second gap in the demo CRM")
+        self.raise_(title="Third gap in the demo CRM")
+        self.assertEqual(self.raise_(title="Fourth gap in the demo CRM"), {"error": "at most 3 dev requests per run"})
+        self.assertEqual(len(loan_crm.list_actions(self.conn)), 3)
+
+    def test_the_run_cap_is_per_run(self):
+        for n in range(3):
+            loan_crm.raise_dev_request(self.conn, "other-run", f"Gap {n} from another run", "p", "s", "a")
+        self.assertEqual(self.raise_()["action_id"], 4)
+
+    def test_waiting_ignores_a_pending_dev_request(self):
+        did = self.raise_()["action_id"]
+        t0 = time.monotonic()
+        out = mcp_server.t_wait_for_decision([did], 5)
+        self.assertLess(time.monotonic() - t0, 2.5)
+        self.assertEqual((out["decided"], out["pending"]), ({}, []))
+        self.assertEqual(out["ignored"], [did])
+        self.assertNotIn("error", out)
+
+    def test_waiting_ignores_dev_requests_but_still_waits_for_messages(self):
+        did = self.raise_()["action_id"]
+        mid = self.queue()["action_id"]
+        out = mcp_server.t_wait_for_decision([did, mid], 0)
+        self.assertEqual((out["decided"], out["pending"], out["ignored"]), ({}, [mid], [did]))
+        loan_crm.decide(self.conn, did, "approve", "Approver")
+        loan_crm.decide(self.conn, mid, "approve", "Approver")
+        out = mcp_server.t_wait_for_decision([did, mid, 99], 0)
+        self.assertEqual((out["decided"], out["pending"], out["ignored"]), ({mid: "approved", 99: "unknown"}, [], [did]))
+
+    def test_waiting_for_messages_only_has_no_ignored_key(self):
+        mid = self.queue()["action_id"]
+        self.assertNotIn("ignored", mcp_server.t_wait_for_decision([mid], 0))
+
+    def test_the_carry_over_listing_skips_dev_requests(self):
+        did = self.raise_()["action_id"]
+        loan_crm.decide(self.conn, did, "approve", "Approver")  # approved, ticket not made yet (or failed)
+        mid = self.queue()["action_id"]
+        loan_crm.decide(self.conn, mid, "approve", "Approver")
+        ids = lambda out: [a["id"] for a in out["actions"]]  # noqa: E731
+        self.assertEqual(ids(mcp_server.t_list_actions("approved", all_runs=True)), [mid])
+        self.assertEqual(ids(mcp_server.t_list_actions("approved")), [mid])
+        self.assertEqual(ids(mcp_server.t_list_actions()), [mid])
+        self.assertEqual(ids(mcp_server.t_list_actions("pending", all_runs=True)), [])
+        loan_crm.raise_dev_request(self.conn, "other-run", "A gap from an earlier run", "p", "s", "a")
+        self.assertEqual(ids(mcp_server.t_list_actions("pending", all_runs=True)), [])
+
+    def test_dev_requests_can_still_be_asked_for_by_kind(self):
+        did = self.raise_()["action_id"]
+        self.queue()
+        self.assertEqual([a["id"] for a in mcp_server.t_list_actions(kind="dev-request")["actions"]], [did])
+        row = mcp_server.t_list_actions(kind="dev-request")["actions"][0]
+        for c in ("ticket_key", "ticket_url", "ticket_error", "ticket_at"):
+            self.assertIn(c, row)
+
+    def test_send_and_apply_refuse_a_dev_request(self):
+        did = self.raise_()["action_id"]
+        loan_crm.decide(self.conn, did, "approve", "Approver")
+        self.assertIn("dev request", mcp_server.t_send_message(did)["error"])
+        self.assertIn("dev request", mcp_server.t_apply_change(did)["error"])
+        self.assertEqual(loan_crm.list_actions(self.conn, status="approved", kind="dev-request")[0]["id"], did)
+        ob = loan_crm.outbox_dir(self.db)
+        self.assertFalse(ob.exists() and any(ob.iterdir()))
+
+    def test_the_call_is_logged_and_a_refusal_carries_its_error(self):
+        self.raise_()
+        self.raise_(title="Fix")
+        events = [e for e in loan_crm.get_log(self.conn, RUN) if e["actor"] == "mcp"]
+        self.assertEqual([e["event"] for e in events], ["raise_dev_request", "raise_dev_request"])
+        self.assertNotIn("error", events[0]["detail"])
+        self.assertIn("error", events[1]["detail"])
+
+    def test_only_the_head_of_staff_gets_the_tool(self):
+        agents = Path(REPO) / "team" / "workspace" / ".claude" / "agents"
+        found = sorted(agents.glob("*.md"))
+        self.assertTrue(found)
+        for f in found:
+            self.assertNotIn("raise_dev_request", f.read_text(encoding="utf-8"), f.name)
+        self.assertIn("raise_dev_request", tool_names.TOOLS)  # the Head is given every tool in the list
 
 
 class JsonTests(McpTestCase):
@@ -634,7 +766,11 @@ class JsonTests(McpTestCase):
                     mcp_server.t_get_rules("sweep-rules"), mcp_server.t_get_rules("nope"),
                     mcp_server.t_escalate("D-101", "other", "x", "h"), mcp_server.t_apply_change(pid),
                     mcp_server.t_pipeline_summary(), mcp_server.t_save_briefing("T", "B"),
-                    mcp_server.t_save_call_task("D-101", "r", "t")):
+                    mcp_server.t_save_call_task("D-101", "r", "t"),
+                    mcp_server.t_raise_dev_request("Add a valuation date to deals", "p", "s", "a"),
+                    mcp_server.t_raise_dev_request("Fix", "p", "s", "a"),
+                    mcp_server.t_list_actions(kind="dev-request"),
+                    mcp_server.t_wait_for_decision([aid, 3], 0)):
             json.dumps(out)
 
 
@@ -648,9 +784,19 @@ class RegistrationTests(McpTestCase):
 
     def test_registered_tools_are_exactly_the_shared_tool_names(self):
         names = [t.name for t in asyncio.run(mcp_server.mcp.list_tools())]
-        self.assertEqual(len(names), 14)
-        self.assertEqual(len(set(names)), 14)
+        self.assertEqual(len(names), 15)
+        self.assertEqual(len(set(names)), 15)
         self.assertEqual(set(names), set(tool_names.TOOLS))
+        self.assertEqual(tool_names.TOOLS[-1], "raise_dev_request")
+
+    def test_raise_dev_request_is_described_for_the_model(self):
+        tools = {t.name: t for t in asyncio.run(mcp_server.mcp.list_tools())}
+        tool = tools["raise_dev_request"]
+        for phrase in ("doesn't have", "person approves", "Jira ticket", "dev team", "by id", "one request per gap"):
+            self.assertIn(phrase, tool.description, phrase)
+        self.assertEqual(sorted(tool.inputSchema["required"]), ["acceptance", "problem", "suggested_change", "title"])
+        self.assertIn("rule", tool.inputSchema["properties"])
+        self.assertIn("deal_ids", tool.inputSchema["properties"])
 
     def test_new_parameters_are_in_the_tool_schemas(self):
         tools = {t.name: t.inputSchema for t in asyncio.run(mcp_server.mcp.list_tools())}
@@ -677,6 +823,11 @@ class RegistrationTests(McpTestCase):
             "deal_id": "D-101", "channel": "email", "recipient": "alex.rivers@example.com", "subject": "s",
             "body": "guaranteed\nDemo Broker", "drafted_by": "w", "checked_by": "c"}))
         self.assertIn("task_id", call("save_call_task", {"deal_id": "D-101", "reason": "r", "talking_points": "t"}))
+        self.assertIn("action_id", call("raise_dev_request", {
+            "title": "Add a valuation date to deals", "problem": "p", "suggested_change": "s", "acceptance": "a"}))
+        self.assertIn("dev tickets leave this PC", call("raise_dev_request", {
+            "title": "Add a valuation date to deals", "problem": "Alex Rivers", "suggested_change": "s",
+            "acceptance": "a"}))
 
     def test_tool_call_runs_through_fastmcp(self):
         aid = self.queue()["action_id"]

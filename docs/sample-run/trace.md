@@ -1,3 +1,5 @@
+The Operations Manager was called Head of Staff when this trace was recorded.
+
 # Run trace: bot team morning sweep
 
 > **What this is.** A recorded run of the demo loan pipeline (the Bot team mode of claude-orchestrator) on **fictional data**: invented clients, `@example.com` addresses and fake phone numbers. Approvals were made by an automated approver ("smoke test", the script team/smoke.py), not a person; it approved some drafts and rejected one to exercise the approval flow. Nothing was sent anywhere: "send" writes a text file to a local outbox folder.

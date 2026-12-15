@@ -26,9 +26,9 @@ One line per deal, and it writes nothing:
 
 `CALL <deal id> | priority <high|normal> | reason: <one line> | talking points: <1>; <2>; <3>`
 
-The Head of Staff saves each line with `save_call_task`.
+The Operations Manager saves each line with `save_call_task`.
 
-When a person rejects a message with a reason that asks for a call, the Head of Staff saves a high-priority call task itself, without this bot.
+When a person rejects a message with a reason that asks for a call, the Operations Manager saves a high-priority call task itself, without this bot.
 
 ## Guardrails that apply
 
