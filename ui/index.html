@@ -10,11 +10,13 @@
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--text);font:14px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
 button,input,textarea,select{font:inherit;color:inherit}
-header{display:flex;align-items:center;gap:14px;padding:10px 18px;border-bottom:1px solid var(--border);background:var(--panel);position:sticky;top:0;z-index:4;height:46px}
-header h1{font-size:15px;margin:0;font-weight:650}
-.status{color:var(--muted);font-size:12.5px;margin-left:auto;text-align:right}
+header{display:flex;flex-wrap:wrap;align-items:center;gap:6px 14px;padding:5px 18px;border-bottom:1px solid var(--border);background:var(--panel);position:sticky;top:0;z-index:4;min-height:46px}
+header h1{font-size:15px;margin:0;font-weight:650;white-space:nowrap}
+.status{color:var(--muted);font-size:12.5px;text-align:right;flex:1 1 160px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.hbtns{display:flex;gap:14px;flex:none;margin-left:auto}
+header .btn,.pbadge,#usage{white-space:nowrap}#usage,#pstate{flex:none}  /* the header wraps as a whole; none of its parts wraps inside itself */
 .layout{display:grid;grid-template-columns:300px minmax(0,1fr)}
-aside{border-right:1px solid var(--border);background:var(--panel);padding:12px;overflow:auto;height:calc(100vh - 46px);position:sticky;top:46px}
+aside{border-right:1px solid var(--border);background:var(--panel);padding:12px;overflow:auto;height:calc(100vh - var(--hh,46px));position:sticky;top:var(--hh,46px)}
 main{padding:18px 22px 60px;min-width:0}
 .search{width:100%;padding:7px 10px;border:1px solid var(--border);border-radius:8px;background:var(--panel2);margin-bottom:10px}
 .proj{display:block;width:100%;text-align:left;border:1px solid transparent;background:none;border-radius:8px;padding:8px 9px;cursor:pointer;margin-bottom:2px}
@@ -97,7 +99,7 @@ pre.diff span{display:block;padding:0 8px;white-space:pre;min-height:1.45em}
 .modal.wide{width:min(940px,100%)}.modal td select{min-width:110px}.modal .row2{display:grid;grid-template-columns:1fr 1fr;gap:10px}
 .model.opus{color:var(--purple)}.model.sonnet{color:var(--blue)}.model.haiku{color:var(--teal)}.model.fable,.model.mythos{color:var(--amber)}
 .risk-high{color:var(--bad)}.risk-med{color:var(--warn)}
-.type-coder{color:var(--blue)}.type-reviewer{color:var(--purple)}.type-scout{color:var(--teal)}
+.type-coder,.type-senior-coder{color:var(--blue)}.type-reviewer{color:var(--purple)}.type-scout{color:var(--teal)}
 details{margin-top:6px}summary{cursor:pointer;color:var(--muted);font-size:12.5px}
 .log{margin:6px 0 0;padding-left:18px;font-size:12.5px}
 pre,.pre{white-space:pre-wrap;word-break:break-word;margin:0}
@@ -141,12 +143,10 @@ textarea,input[type=text],input:not([type]),select{width:100%;border:1px solid v
 fieldset{border:1px solid var(--border);border-radius:8px;padding:8px 10px}legend{font-size:12.5px;color:var(--muted)}
 @media (max-width:820px){.layout{grid-template-columns:1fr}aside{position:static;height:auto;max-height:40vh;border-right:0;border-bottom:1px solid var(--border)}main{padding:14px 16px 60px}}
 /* Bot team view */
-#teamBtn.on{border-color:var(--accent);color:var(--accent);font-weight:600}
-.teamview{position:fixed;top:46px;left:0;right:0;bottom:0;z-index:5;overflow:auto;background:var(--bg)}
+#teamBtn.on,#ticketsBtn.on,#presentBtn.on{border-color:var(--accent);color:var(--accent);font-weight:600}
+.teamview{position:fixed;top:var(--hh,46px);left:0;right:0;bottom:0;z-index:5;overflow:auto;background:var(--bg)}
 .twrap{max-width:1320px;margin:0 auto;padding:18px 22px 60px}
-.tbanner{border:1px solid var(--warn);background:color-mix(in srgb,var(--warn) 12%,var(--panel));border-radius:10px;padding:9px 14px;font-size:14px;font-weight:600;margin:8px 0 12px}
-.tgrid{display:grid;grid-template-columns:minmax(340px,5fr) minmax(0,7fr);gap:18px;align-items:start}
-@media (max-width:1050px){.tgrid{grid-template-columns:1fr}}
+.tbanner{border:1px solid var(--warn);background:color-mix(in srgb,var(--warn) 12%,var(--panel));border-radius:10px;padding:6px 14px;font-size:13px;font-weight:600;margin:8px 0 10px}
 .tcost{font-size:16px}
 .tdot{display:inline-block;width:9px;height:9px;border-radius:50%;background:var(--good);animation:tpulse 1.4s ease-out infinite}
 @keyframes tpulse{0%{box-shadow:0 0 0 0 color-mix(in srgb,var(--good) 55%,transparent)}100%{box-shadow:0 0 0 9px transparent}}
@@ -211,24 +211,159 @@ fieldset{border:1px solid var(--border);border-radius:8px;padding:8px 10px}legen
 .tesc{border-left-color:var(--bad)}.tcall{border-left-color:var(--teal)}.tchg{border-left-color:var(--purple)}
 .tbrief{border-left:4px solid var(--purple)}
 .tbbody{background:var(--panel2);border:1px solid var(--border);border-radius:8px;padding:9px 11px;margin-top:8px;max-height:260px;overflow:auto;font-size:14px}
+/* Presentation toggle, badge and inline note */
+.pbadge{display:inline-flex;align-items:center;gap:7px;padding:2px 11px;border-radius:999px;border:1px solid var(--accent);background:var(--accent-weak);color:var(--accent);font-size:12.5px;font-weight:600}
+.pdot{width:8px;height:8px;border-radius:50%;background:var(--accent);flex:none}
+.pnote{position:fixed;top:calc(var(--hh,46px) + 8px);right:14px;z-index:12;max-width:min(480px,calc(100vw - 28px));display:flex;gap:10px;align-items:center;flex-wrap:wrap;background:var(--panel);border:1px solid var(--accent);border-radius:10px;padding:10px 12px;font-size:13px;box-shadow:0 6px 24px rgba(0,0,0,.2)}
+.pnote.err{border-color:var(--bad)}
+.pnote .btn{padding:3px 11px;font-size:13px}
+/* Project board (kanban) */
+.bhead{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:8px}
+.bhead select{width:auto;max-width:100%;min-width:200px;flex:0 1 460px}
+.bprog{width:150px;margin:0}
+.bscroll{overflow-x:auto;border:1px solid var(--border);border-radius:10px;background:var(--panel2);padding:8px}
+.bcols{display:flex;gap:8px;align-items:flex-start}
+.bcol{flex:1 0 140px;min-width:140px;background:var(--bg);border:1px solid var(--border);border-top:3px solid var(--kc,var(--border));border-radius:8px;padding:7px 6px 2px}
+.bc-todo{--kc:var(--muted)}.bc-coding{--kc:var(--blue)}.bc-review{--kc:var(--purple)}.bc-fixing{--kc:var(--warn)}.bc-done{--kc:var(--good)}.bc-blocked{--kc:var(--bad)}
+.bcol h4{display:flex;justify-content:space-between;align-items:center;gap:6px;margin:0 3px 7px;font-size:12px;text-transform:uppercase;letter-spacing:.04em;color:var(--kc,var(--muted))}
+.kcount{min-width:20px;padding:0 6px;border-radius:9px;border:1px solid var(--border);background:var(--panel);color:var(--text);font-size:11.5px;text-align:center;letter-spacing:0}
+.kempty{color:var(--muted);font-size:12px;text-align:center;padding:4px 0 10px}
+.kcard{background:var(--panel);border:1px solid var(--border);border-radius:8px;margin-bottom:6px;box-shadow:var(--shadow)}
+.kcard.open{border-color:var(--accent)}
+.khead{display:block;width:100%;text-align:left;border:0;background:none;padding:7px 8px;cursor:pointer;border-radius:8px}
+.khead:hover{background:var(--panel2)}
+.khead:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.krow{display:flex;gap:5px 6px;align-items:center;flex-wrap:wrap}
+.ktitle{margin:3px 0 5px;font-size:13px;overflow-wrap:anywhere}
+.kcard .chip{white-space:normal;border-radius:10px;max-width:100%;overflow-wrap:anywhere}
+.kcard:not(.open) .kdec{display:none}
+.kdec{margin:0;padding:6px 8px 8px;list-style:none;border-top:1px dashed var(--border);font-size:12px}
+.kdec li{padding:4px 0}.kdec li+li{border-top:1px dashed var(--border)}
+.kdtext{margin-top:2px;overflow-wrap:anywhere}
+/* Deal board (bot team): the same columns and cards, with every decision always shown */
+.dcols .bcol{flex:1 0 190px;min-width:190px}
+.dc-unchecked,.dc-none{--kc:var(--muted)}.dc-needs{--kc:var(--warn)}.dc-drafted{--kc:var(--blue)}.dc-checked{--kc:var(--teal)}.dc-waiting{--kc:var(--purple)}.dc-sent{--kc:var(--good)}.dc-calls{--kc:var(--accent)}.dc-escalated{--kc:var(--bad)}
+.dealhead{padding:7px 8px 4px}
+.kcard.flat .kdec{display:block}
+/* Bot team: the "Now" line, the tabs, the Team tab's flow of bots, the clamped timeline text */
+.tnow{display:flex;gap:8px 22px;align-items:center;flex-wrap:wrap;padding:9px 14px;margin-bottom:6px}
+.tnow .tnw{font-size:15px}.tn-run{color:var(--blue)}.tn-wait{color:var(--accent)}.tn-done{color:var(--good)}.tn-bad{color:var(--bad)}
+.tnow .tcbox{display:flex;gap:10px;align-items:center;font-size:13.5px}
+.tnow .bar{width:90px;margin:0}
+.tnow .tspend{margin:0;padding:0;border:0;font-size:13.5px}.tnow .tspend .bar{width:90px}
+.ttabs{display:flex;gap:2px;overflow-x:auto;border-bottom:1px solid var(--border);margin:10px 0 0;position:sticky;top:0;z-index:2;background:var(--bg)}
+.ttab{flex:none;white-space:nowrap;border:0;border-bottom:3px solid transparent;margin-bottom:-1px;background:none;padding:8px 14px;cursor:pointer;color:var(--muted);font-weight:600;font-size:14px;border-radius:8px 8px 0 0}
+.ttab:hover{color:var(--text);background:var(--panel2)}
+.ttab.on{color:var(--accent);border-bottom-color:var(--accent)}
+.ttab.attn:not(.on){color:var(--text)}.ttab.attn::before{content:"";display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--accent);margin-right:7px;vertical-align:1px}
+.ttab:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.tpanel>section:first-child{margin-top:16px}
+.tcards{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(420px,100%),1fr));gap:12px;align-items:start}
+.tcards>.card{margin:0}
+.tflowwrap{display:flex;gap:16px;flex-wrap:wrap;align-items:flex-start}
+.tgroup{flex:1 1 760px;min-width:0}.tside{flex:0 1 230px;min-width:200px}
+.tgroup,.tside{border:1px dashed var(--border);border-radius:12px;padding:8px 10px 10px;background:var(--panel2)}
+.tglabel{margin:0 0 6px;font-size:11.5px;text-transform:uppercase;letter-spacing:.04em;color:var(--muted)}
+.tflow{display:flex;align-items:center;gap:6px}
+.tstage{flex:1 1 0;min-width:0;display:flex;flex-direction:column;gap:8px}
+.tarrow{flex:none;color:var(--muted);font-size:20px;line-height:1}
+@media (max-width:860px){.tflow{flex-direction:column;align-items:stretch}.tstage{flex:none}.tarrow{align-self:center;transform:rotate(90deg)}}
+.tbot{display:block;width:100%;text-align:left;background:var(--panel);border:1px solid var(--border);border-left:4px solid var(--bc,var(--border));border-radius:10px;padding:9px 11px;cursor:pointer;box-shadow:var(--shadow)}
+.tbot:hover,.tbot.sel{border-color:var(--accent);border-left-color:var(--bc,var(--accent))}
+.tbot.sel{background:var(--accent-weak)}
+.tbot:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.tb-working{--bc:var(--blue);animation:bpulse 1.8s ease-out infinite}.tb-done{--bc:var(--good)}.tb-waiting{--bc:var(--accent)}.tb-idle,.tb-no-run{--bc:var(--muted)}.tb-not-in-job{--bc:var(--border);background:var(--panel2);border-top-style:dashed;border-right-style:dashed;border-bottom-style:dashed;box-shadow:none}.tb-not-in-job .tbname{color:var(--muted)}  /* dimmed by border and background, not opacity: the text stays at the readable muted colour */
+@keyframes bpulse{0%{box-shadow:0 0 0 0 color-mix(in srgb,var(--blue) 45%,transparent)}100%{box-shadow:0 0 0 9px transparent}}
+@media (prefers-reduced-motion:reduce){.tb-working,.bst-working::before{animation:none}}
+.tbtop{display:flex;gap:6px 8px;align-items:center;justify-content:space-between;flex-wrap:wrap}
+.tbname{font-size:14.5px}
+.tbjob{margin:3px 0 6px;overflow-wrap:anywhere}
+.tbsum{margin-top:6px;font-size:13px;font-weight:600;overflow-wrap:anywhere}
+.tbfoot{margin-top:6px}
+.bst-working{color:var(--blue);border-color:var(--blue)}.bst-done{color:var(--good);border-color:var(--good)}.bst-waiting{color:var(--accent);border-color:var(--accent);background:var(--accent-weak)}.bst-idle,.bst-no-run,.bst-not-in-job{color:var(--muted)}
+.bst-working::before{content:"";display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--blue);margin-right:5px;animation:bpulse 1.8s ease-out infinite}
+.tdecs{margin-top:12px;border-left:4px solid var(--accent)}
+.tdecs .tmeta{margin-top:4px}
+.tdl{list-style:none;margin:8px 0 0;padding:0}
+.tdl li{display:flex;gap:4px 10px;align-items:baseline;flex-wrap:wrap;padding:6px 0;border-top:1px dashed var(--border)}
+.tdl .kdtext{flex:1 1 280px;margin:0;font-size:13.5px}
+.trtbl td{white-space:normal;vertical-align:top}.trtbl td.mono{min-width:200px}
+.tclamp{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden}
+.tclamp.open{display:block}
+.tmore{border:0;background:none;padding:0;margin-top:2px;color:var(--accent);cursor:pointer;font-size:12.5px;text-decoration:underline}
+.tmore[hidden]{display:none}
+/* Tickets 24/7 view: the status strip, the four ticket columns (the board's bcol/kcard look), the history, the settings card */
+.kstrip{padding:12px 14px}
+.ktop{display:flex;gap:8px 14px;align-items:center;flex-wrap:wrap}
+.kstate{--kc:var(--muted);display:inline-flex;align-items:center;gap:8px;font-size:16px;font-weight:650;padding:3px 14px;border-radius:999px;border:1px solid var(--kc);color:var(--kc);background:color-mix(in srgb,var(--kc) 10%,var(--panel))}
+.ks-good{--kc:var(--good)}.ks-bad{--kc:var(--bad)}.ks-warn{--kc:var(--warn)}.ks-blue{--kc:var(--blue)}
+.kreason{flex:1 1 240px;min-width:0;overflow-wrap:anywhere}
+.kctl{display:flex;gap:8px 10px;align-items:center;flex-wrap:wrap;margin-left:auto}
+.kctl .klbl{font-size:13.5px;font-weight:600}
+.kmeta{display:flex;gap:4px 22px;flex-wrap:wrap;align-items:center;margin-top:9px;font-size:13.5px}
+.kmeta .bar{width:110px;margin:0}
+.ktoday{display:inline-flex;gap:8px;align-items:center;flex-wrap:wrap}
+.kview .btn{padding:3px 11px;font-size:13px}
+.kview .tbanner{margin:0 0 10px}
+.ktest{margin-top:9px;padding:7px 11px;border:1px solid var(--border);border-radius:8px;background:var(--panel2);font-size:13.5px;overflow-wrap:anywhere}
+.ktest.ok{border-color:var(--good)}.ktest.fail{border-color:var(--bad)}
+.kcols .bcol{flex:1 0 250px;min-width:250px}
+.kc-working{--kc:var(--blue)}.kc-waiting-limit{--kc:var(--warn)}.kc-review{--kc:var(--purple)}.kc-blocked{--kc:var(--bad)}
+.kt{padding:8px 10px}
+.kt .krow a{color:var(--accent);font-weight:650;text-decoration:none}
+.kt .krow a:hover{text-decoration:underline}
+.kt .kline{margin-top:4px;overflow-wrap:anywhere}
+.kt .kbtns{margin-top:8px}
+.kconfirm{display:flex;gap:6px 8px;align-items:center;flex-wrap:wrap}
+.khist td.kw{white-space:nowrap;min-width:92px}
+.kk-picked,.kk-moved{--tk:var(--blue)}.kk-commented,.kk-check,.kk-released{--tk:var(--muted)}.kk-finished{--tk:var(--good)}.kk-blocked,.kk-error{--tk:var(--bad)}.kk-resumed{--tk:var(--teal)}.kk-waiting{--tk:var(--warn)}.kk-created-copy{--tk:var(--purple)}
+.kgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(230px,100%),1fr));gap:10px 14px;margin-top:8px}
+.kfield{display:flex;flex-direction:column;gap:3px;font-size:13px;min-width:0}
+.kfield input[type=number]{width:100%;border:1px solid var(--border);border-radius:8px;padding:7px 9px;background:var(--panel2)}
+.kfield input:disabled{opacity:.6}
+.kset{margin:12px 0 0;min-width:0}
+.ksave{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:12px}
+#pstate:empty{display:none}
+@media (max-width:720px){
+.kctl{margin-left:0}
+.hbtns{flex-wrap:wrap}
+.khist,.khist tbody{display:block}
+.khist thead{display:none}
+.khist tr{display:grid;grid-template-columns:auto auto 1fr;gap:3px 10px;align-items:center;padding:7px 8px;border-bottom:1px solid var(--border);border-left:4px solid var(--tk,var(--muted))}
+.khist td,.khist td.kw,.khist td.tx{display:block;padding:0;border:0;min-width:0}
+.khist td.tx{grid-column:1/-1}
+.khist tr.tk td:first-child{border-left:0}
+header{padding:8px 12px;gap:6px 10px}
+header .btn{padding:4px 10px;font-size:13px}
+#pstate{flex:1 1 180px;min-width:0}.pbadge{white-space:normal;border-radius:12px;line-height:1.3}
+.hbtns{order:5;margin-left:0;gap:8px}#usage{order:8}.status{order:9;text-align:left}
+}
 </style>
 </head>
 <body>
-<header><h1>Claude Orchestrator</h1><span class="status" id="status">loading...</span><span id="usage"></span><button class="btn" id="teamBtn" title="Demo: a Head of Staff and specialist bots, with a person approving every message">Bot team</button><button class="btn" id="modelsBtn">Models</button></header>
+<header><h1>Claude Orchestrator</h1><span id="pstate"></span><span class="status" id="status">loading...</span><span id="usage"></span><span class="hbtns"><button class="btn" id="presentBtn" aria-pressed="false" title="Mask client projects so the screen is safe to record">Presentation</button><button class="btn" id="teamBtn" title="Demo: a Head of Staff and specialist bots, with a person approving every message">Bot team</button><button class="btn" id="ticketsBtn" title="Jira tickets labelled for the agent run through the orchestrator around the clock; a person reviews every branch">Tickets 24/7</button><button class="btn" id="modelsBtn">Models</button></span></header>
 <div class="layout">
   <aside><input class="search" id="search" placeholder="Filter projects"><div id="plist"></div></aside>
   <main id="main"><div class="intro"><h2>Pick a project</h2><p>Projects are the folders where you've used Claude Code. Select one to see its task plans, live agents, sessions and usage, or start a new task.</p></div></main>
 </div>
 <script>
 const TOKEN = "__TOKEN__";
-const S = {projects: [], current: null, detail: null, sig: "", open: new Set(), drawer: null, runNext: 0, runStatus: null, busy: false};
+const S = {projects: [], current: null, detail: null, sig: "", open: new Set(), drawer: null, runNext: 0, runStatus: null, busy: false,
+  plan: null, planShown: null, board: null, boardErr: "", mode: 0};  // mode: bumped by resetView; an answer fetched under an older value is dropped
+// Presentation mode (server-side masking). on: the server masks client projects and refuses the routes it hides; confirm: the
+// "Show real project names?" question is open; note: an error from the server, shown inline; busy: a settings request is in flight.
+const PRES = {on: false, confirm: false, note: "", error: "", busy: false, seq: 0};  // seq: bumped when a toggle starts and ends; a settings read sent under an older value is dropped
+const PRES_HIDDEN = "Hidden in presentation mode";
 const $ = id => document.getElementById(id);
 
 async function api(path, body) {
   const opt = body ? {method: "POST", headers: {"Content-Type": "application/json", "X-CCO-Token": TOKEN}, body: JSON.stringify(body)} : {};
   const r = await fetch(path, opt);
+  let j = null;
+  try { j = await r.json(); } catch (e) { if (r.ok) throw e; }
+  j ||= {};
+  if (r.status === 403 && j.error === PRES_HIDDEN) { const e = new Error(PRES_HIDDEN); e.hidden = true; throw e; }  // a route presentation mode hides: not "out of date"
   if (r.status === 403 && body) throw new Error("This page is out of date because the dashboard was restarted. Press F5 to refresh, then try again.");
-  const j = await r.json();
   if (!r.ok) throw new Error(j.error || r.statusText);
   return j;
 }
@@ -266,11 +401,13 @@ function det(key, summary, ...kids) {
   d.addEventListener("toggle", () => d.open ? S.open.add(key) : S.open.delete(key));
   return d;
 }
-const setStatus = t => { $("status").textContent = t; };
+const setStatus = t => { $("status").textContent = t; $("status").title = t; };  // the title shows what a narrow screen cuts off
 
 // ---------------------------------------------------------------- projects
 async function loadProjects() {
+  const mode = S.mode;
   const r = await api("/api/projects");
+  if (mode !== S.mode) return;  // presentation mode changed while this was on its way: its labels and paths are the other mode's
   S.projects = r.projects;
   S.refsReady = r.refs_ready !== false;
   const wins = Object.entries(r.limits?.windows || {}).filter(([n]) => n === "five_hour" || n === "seven_day");
@@ -287,52 +424,76 @@ async function loadProjects() {
 }
 function renderProjects() {
   const f = $("search").value.toLowerCase();
-  $("plist").replaceChildren(...S.projects.filter(p => !f || (p.label + " " + p.path).toLowerCase().includes(f)).map(p =>
+  $("plist").replaceChildren(...S.projects.filter(p => !f || (p.label + " " + (p.path || "")).toLowerCase().includes(f)).map(p =>
     el("button", {class: "proj" + (S.current === p.name ? " sel" : ""), onclick: () => selectProject(p.name)},
-      el("div", {class: "row"}, el("span", {class: "dot" + (p.active ? " live" : ""), title: p.active ? "active in the last 2 minutes" : null}), el("b", {}, p.label)),
-      el("div", {class: "path", title: p.path}, p.path),
+      el("div", {class: "row"}, el("span", {class: "dot" + (p.active ? " live" : ""), title: p.active ? "active in the last 2 minutes" : null}), el("b", {}, p.label), p.masked ? el("span", {class: "chip", title: "Client project: titles and text are hidden"}, "masked") : null),
+      p.path ? el("div", {class: "path", title: p.path}, p.path) : null,
       el("div", {class: "meta"}, p.repo_only
         ? `${ago(p.last_active)} | ${p.sessions ? `${p.sessions} session${p.sessions === 1 ? "" : "s"} from other folders` : S.refsReady ? "no sessions yet" : "checking sessions..."} | ${p.plans} plan${p.plans === 1 ? "" : "s"}`
         : `${ago(p.last_active)} | ${p.plans} plan${p.plans === 1 ? "" : "s"} | 7d ${money(p.cost_7d)}`))));
 }
 $("search").addEventListener("input", renderProjects);
 
-async function selectProject(name) {
-  S.current = name; S.sig = ""; S.detail = null;
+async function selectProject(name, plan) {  // plan: the plan file to show on the board (the Tickets view's "Open plan board"); else the newest
+  S.current = name; S.sig = ""; S.detail = null; S.plan = plan || null; S.board = null; S.boardErr = "";
   location.hash = "p=" + encodeURIComponent(name);
   renderProjects();
   $("main").replaceChildren(el("p", {class: "muted"}, "Loading..."));
-  await loadDetail();
+  try { await loadDetail(); }
+  catch (e) {
+    if (name !== S.current) return;
+    $("main").replaceChildren(el("p", {class: "bad", role: "alert"}, "Could not open this project: " + (e.hidden ? "it is not shown in presentation mode" : e.message)));
+    if (PRES.on) { S.current = null; history.replaceState(null, "", location.pathname + location.search); renderProjects(); }  // a link to a real folder name must not stay in the address bar
+  }
 }
+// The project and the board of the shown task are fetched together; the page redraws only when either changed.
 async function loadDetail() {
-  const name = S.current;
+  const name = S.current, want = S.plan, mode = S.mode;
+  const stale = () => name !== S.current || want !== S.plan || mode !== S.mode;
   const d = await api("/api/project?name=" + encodeURIComponent(name));
-  if (name !== S.current) return;
-  const sig = JSON.stringify(d);
+  if (stale()) return;
+  const plan = d.plans.some(p => p.name === want) ? want : d.plans[0]?.name || null;
+  let board = null, boardErr = "";
+  if (plan) {
+    try { board = await api(`/api/board?name=${encodeURIComponent(name)}&plan=${encodeURIComponent(plan)}`); }
+    catch (e) { if (e.hidden) throw e; boardErr = e.message; }
+    if (stale()) return;
+  }
+  const sig = JSON.stringify([d, plan, board, boardErr]);
   if (sig === S.sig) return;
-  S.sig = sig; S.detail = d;
+  S.sig = sig; S.detail = d; S.planShown = plan; S.board = board; S.boardErr = boardErr;
   renderDetail(d);
+}
+function pickPlan(name) {
+  S.plan = name; S.sig = "";
+  loadDetail().catch(e => { if (!e.hidden) setStatus("refresh failed: " + e.message); });
 }
 
 // ---------------------------------------------------------------- project view
+// In presentation mode the server hides sessions, runs, the queue and the folder, so those parts are left out here
+// (their routes answer 403); the board, the plans and the usage numbers stay.
 function renderDetail(d) {
+  const pres = PRES.on, keep = document.querySelector("#board .bscroll")?.scrollLeft || 0;
   $("main").replaceChildren(...[
     el("div", {class: "phead"},
-      el("div", {}, el("h2", {}, d.label), el("div", {class: "path"}, d.path),
+      el("div", {}, el("h2", {}, d.label, d.masked ? [" ", el("span", {class: "chip", title: "Client project: titles and text are hidden"}, "masked")] : null),
+        d.path ? el("div", {class: "path"}, d.path) : null,
         d.design ? el("div", {class: "small", title: d.design.path}, el("span", {class: "chip st-done"}, "design"),
-          ` ${d.design.artboards} artboards in ${d.design.path}; every run here gets it and is told to follow it`) : null),
-      el("div", {class: "actions"},
+          d.design.path ? ` ${d.design.artboards} artboards in ${d.design.path}; every run here gets it and is told to follow it`
+            : ` ${d.design.artboards} artboards; every run here gets it and is told to follow it`) : null),
+      pres ? null : el("div", {class: "actions"},
         el("button", {class: "btn", onclick: () => api("/api/open", {path: d.path}).catch(e => alert(e.message))}, "Open in VS Code"),
         el("button", {class: "btn primary", onclick: openNewTask}, "New task"))),
-    section("Tasks", d.plans.length ? d.plans.map(planCard)
+    d.plans.length ? boardView(d) : null,
+    section("Tasks", d.plans.length ? d.plans.map((p, i) => planCard(p, i + 1))
       : el("p", {class: "empty"}, "No plans yet. A plan appears here when a Claude session in this project uses the orchestrate skill, or when you start one with New task.")),
-    d.queue && d.queue.length ? section("Queue", queueView(d.queue)) : null,
-    section("Runs started here", d.runs.length ? el("div", {class: "runs"}, d.runs.map(r =>
+    !pres && d.queue && d.queue.length ? section("Queue", queueView(d.queue)) : null,
+    pres ? null : section("Runs started here", d.runs.length ? el("div", {class: "runs"}, d.runs.map(r =>
       el("button", {class: "run", onclick: () => openDrawer("run", r.id)}, statusChip(r.status),
         el("span", {class: "rtask"}, r.task.split("\n")[0]),
         el("span", {class: "muted small"}, ago(r.created) + (r.cost_total ? " | " + money(r.cost_total) : "")))))
       : el("p", {class: "empty"}, "None yet. New task starts a headless run that uses this PC's Claude Code sign-in.")),
-    section("Sessions", d.sessions.length ? el("div", {class: "tblwrap"}, el("table", {},
+    pres ? null : section("Sessions", d.sessions.length ? el("div", {class: "tblwrap"}, el("table", {},
       el("thead", {}, el("tr", {}, ["Session", "Last active", "Context", "Model", "Cache", "Agents", "7 days"].map(h => el("th", {}, h)))),
       el("tbody", {}, d.sessions.map(s => el("tr", {class: "click", title: "Open the live view", onclick: () => openLive(s.id)},
         el("td", {class: "title"}, s.active ? el("span", {class: "dot live"}) : null, " ", s.title, s.paused ? [" ", statusChip("paused")] : null,
@@ -344,9 +505,11 @@ function renderDetail(d) {
         el("td", {}, s.subagents ? `${s.subagents_running} running / ${s.subagents}` : "-"),
         el("td", {}, money(s.cost_7d)))))))
       : el("p", {class: "empty"}, "No sessions found.")),
-    section("Usage, last 7 days", d.usage_ready ? usageView(d.usage) : el("p", {class: "empty"}, "Counting usage from your local logs...")),
+    section("Usage, last 7 days", d.usage_ready ? usageView(d.usage || {}) : el("p", {class: "empty"}, "Counting usage from your local logs...")),
     qualitySection(d.quality)
   ].filter(Boolean));
+  const sc = document.querySelector("#board .bscroll");
+  if (sc) sc.scrollLeft = keep;
 }
 function queueView(items) {
   return el("div", {class: "runs"}, items.map((it, i) => el("div", {class: "run"},
@@ -366,18 +529,18 @@ async function queueMove(id, by) {
 async function queueRemove(id) {
   try { await api("/api/queue/remove", {id}); S.sig = ""; await loadDetail(); } catch (e) { alert(e.message); }
 }
-function planCard(p) {
+function planCard(p, n) {
   const total = p.steps.length, done = p.steps.filter(s => s.status === "done").length;
   const now = p.steps.find(s => ["coding", "review", "fixing", "blocked"].includes(s.status));
   return el("div", {class: "card"},
-    el("div", {class: "ctitle"}, el("b", {}, p.title), el("span", {class: "muted small"}, "updated " + ago(p.mtime * 1000))),
+    el("div", {class: "ctitle"}, el("b", {}, p.title || "Task " + n), p.mtime ? el("span", {class: "muted small"}, "updated " + ago(p.mtime * 1000)) : null),
     p.goal ? el("div", {class: "muted small"}, p.goal) : null,
     el("div", {class: "bar"}, el("div", {style: `width:${total ? 100 * done / total : 0}%`})),
     el("div", {class: "small muted"}, `${done} of ${total} steps done` + (now ? ` | now: ${now.id} ${now.status}` : "")),
-    el("ol", {class: "steps"}, p.steps.map(s => el("li", {}, statusChip(s.status), el("span", {class: "sid"}, s.id), el("span", {}, s.title),
+    el("ol", {class: "steps"}, p.steps.map(s => el("li", {}, statusChip(s.status), el("span", {class: "sid"}, s.id), el("span", {}, s.title || ""),
       modelChip(s.model), s.risk ? el("span", {class: "chip risk-" + s.risk}, s.risk + " risk") : null))),
-    p.log.length ? det("log:" + p.file, `Log (${p.log.length})`, el("ul", {class: "log"}, p.log.slice().reverse().map(l => el("li", {}, l)))) : null,
-    det("plan:" + p.file, "Plan file", el("div", {class: "path"}, p.file), el("pre", {class: "plan"}, p.text)));
+    p.log.length ? det("log:" + (p.file || p.name), `Log (${p.log.length})`, el("ul", {class: "log"}, p.log.slice().reverse().map(l => el("li", {}, l)))) : null,
+    p.text != null ? det("plan:" + (p.file || p.name), "Plan file", p.file ? el("div", {class: "path"}, p.file) : null, el("pre", {class: "plan"}, p.text)) : null);
 }
 function bars(obj) {
   const rows = Object.entries(obj || {}).sort((a, b) => b[1] - a[1]).slice(0, 8);
@@ -409,6 +572,51 @@ function qualityView(q) {
 function qualitySection(q) {
   if (q == null) return section("Quality, last 7 days", el("p", {class: "empty"}, "Collecting..."));
   return Object.keys(q.agents || {}).length ? section("Quality, last 7 days", qualityView(q)) : null;
+}
+
+// ---------------------------------------------------------------- project board (kanban)
+// One card per plan step. The columns, cards and decisions come from /api/board and are shown through el() only.
+const BOARD_COLUMNS = ["todo", "coding", "review", "fixing", "done", "blocked"];
+const word = v => String(v == null ? "" : v).toLowerCase().replace(/[^a-z-]/g, "");  // text from the API that becomes part of a class name
+const verdictChip = v => el("span", {class: "chip st-" + word(v)}, v);  // PASS/DONE good, FIX/PARTIAL warn, ESCALATE/BLOCKED bad (the st-* colours)
+// A card's face shows the outcome verdicts (OUTCOME_ORDER); the opened list shows every verdict (dispatched, note...).
+function boardCard(c, key) {
+  const decs = c.decisions || [];
+  const holder = c.holder ? `${c.holder} ${c.status === "review" ? "checking" : "working"}` : null;
+  const card = el("div", {class: "kcard" + (S.open.has(key) ? " open" : "")});
+  const head = el("button", {class: "khead", type: "button", "aria-expanded": S.open.has(key) ? "true" : "false",
+    title: decs.length ? "Show what each agent decided on this step" : "No decisions logged for this step yet"},
+    el("div", {class: "krow"}, el("b", {class: "sid"}, c.id), c.risk ? el("span", {class: "chip risk-" + word(c.risk)}, c.risk + " risk") : null),
+    el("div", {class: "ktitle"}, c.title || "Step " + c.id),
+    el("div", {class: "krow"}, holder ? el("span", {class: "chip type-" + word(c.holder)}, holder) : null, OUTCOME_ORDER.includes(c.latest) ? verdictChip(c.latest) : null,
+      decs.length ? el("span", {class: "muted small"}, decs.length + (decs.length === 1 ? " decision" : " decisions")) : null));
+  head.addEventListener("click", () => {  // opens and closes in place, so the board's scroll position and the keyboard focus stay put
+    const open = card.classList.toggle("open");
+    open ? S.open.add(key) : S.open.delete(key);
+    head.setAttribute("aria-expanded", open ? "true" : "false");
+  });
+  card.append(head, el("ul", {class: "kdec"}, decs.length ? decs.map(d => el("li", {},
+    el("div", {class: "krow"}, d.time ? el("span", {class: "mono muted"}, d.time) : null, el("b", {class: "small"}, d.who), verdictChip(d.verdict)),
+    d.text ? el("div", {class: "kdtext"}, d.text) : null)) : el("li", {class: "muted"}, "No decisions logged for this step yet.")));
+  return card;
+}
+function boardColumn(col, plan) {
+  const cards = col.cards || [], k = BOARD_COLUMNS.includes(col.key) ? col.key : "todo";
+  return el("div", {class: "bcol bc-" + k},
+    el("h4", {}, el("span", {}, col.label || k), el("span", {class: "kcount", title: `${cards.length} step${cards.length === 1 ? "" : "s"}`}, cards.length)),
+    cards.length ? cards.map(c => boardCard(c, `card:${plan}:${c.id}`)) : el("div", {class: "kempty"}, "No steps"));
+}
+function boardView(d) {
+  const b = S.board, prog = b?.progress;
+  const picker = el("select", {id: "bpick", "aria-label": "Task shown on the board", onchange: e => pickPlan(e.target.value)}, d.plans.map((p, i) => {
+    const done = p.steps.filter(s => s.status === "done").length;
+    return el("option", {value: p.name, selected: p.name === S.planShown || null}, `${(d.masked ? "" : p.title) || "Task " + (i + 1)} (${done}/${p.steps.length})`);
+  }));
+  return el("section", {id: "board"}, el("h3", {}, "Board"),
+    el("div", {class: "bhead"}, picker, prog ? [el("span", {class: "small muted"}, `${prog.done} of ${prog.total} steps done`),
+      el("div", {class: "bar bprog"}, el("div", {style: `width:${prog.total ? 100 * prog.done / prog.total : 0}%`}))] : null),
+    S.boardErr ? el("p", {class: "bad small", role: "alert"}, "Could not load the board: " + S.boardErr) : null,
+    b ? el("div", {class: "bscroll"}, el("div", {class: "bcols"}, (b.columns || []).map(c => boardColumn(c, S.planShown)))) : null);
 }
 
 // ---------------------------------------------------------------- drawer: session or run
@@ -452,9 +660,11 @@ function closeDrawer() {
 }
 document.addEventListener("keydown", e => {
   if (e.key !== "Escape") return;
+  if (PRES.confirm || PRES.note) { if (!PRES.busy) closePresentNote(); return; }
   if (document.querySelector(".modal-bg")) document.querySelector(".modal-bg").remove();
   else if ($("live")) closeLive();
   else if (T.open && !S.drawer) { if (T.confirmReset) { T.confirmReset = false; renderTeam(); } else closeTeam(); }
+  else if (K.open && !S.drawer) { if (K.confirm) { K.focus = "rel:" + K.confirm; K.confirm = null; renderTickets(); } else closeTickets(); }
   else closeDrawer();
 });
 
@@ -949,7 +1159,8 @@ async function livePause() {
 // ---------------------------------------------------------------- bot team (demo)
 // Everything from /api/team is shown through el()/textContent; nothing from the API goes into innerHTML.
 const T = {open: false, data: null, sig: "", loadErr: "", err: "", info: "", timer: null, loading: false, again: false,
-  busy: new Set(), cardErr: {}, reject: null, resolve: null, focus: null, confirmReset: false, starting: false, resetting: false};
+  busy: new Set(), cardErr: {}, reject: null, resolve: null, focus: null, confirmReset: false, starting: false, resetting: false,
+  tab: "team", bot: null, tlOpen: new Set()};  // tab: the open tab, kept across polls; bot: the bot whose decisions are open on the Team tab; tlOpen: timeline rows shown in full
 // T.busy holds one key per request in flight: an action id (approve/reject) or "esc:3", "call:2", "alert:5", "alert:all", "sched:morning-sweep".
 // T.cardErr uses the same keys, so an error shows on the card that caused it.
 const TEAM_RUNNING = ["planning", "executing", "running", "pausing"];
@@ -967,6 +1178,7 @@ function stamp(s) {  // "Mon, 14 Dec, 09:12" in this PC's time; the demo databas
 
 function openTeam() {
   if (T.open) return closeTeam();
+  if (K.open) closeTickets();  // one overlay at a time; closing it puts the hash back, so the team view remembers the right way back
   closeDrawer();  // an open run or session drawer (z 10) would sit on top of the team view (z 5)
   T.open = true; T.sig = "";
   T.prevHash = /(^#|&)team$/.test(location.hash) ? null : location.hash;  // restored as it was on close, including &r=
@@ -993,9 +1205,10 @@ async function loadTeam(force) {
   if (T.loading) { if (force) T.again = true; return; }  // the request in flight reschedules and repeats if asked to
   if (!document.hidden && !LIVE.sid) {
     T.loading = true;
+    const mode = S.mode;
     try {
       const d = await api("/api/team");
-      if (T.open) {
+      if (T.open && mode === S.mode) {  // an answer fetched before presentation mode flipped is the other mode's: drop it (resetView asked for a fresh one)
         const sig = JSON.stringify(d), wasStarting = T.starting, changed = sig !== T.sig || T.loadErr;
         T.loadErr = ""; T.sig = sig; T.data = d;
         // A start counts as done once the newest run is a new one (or after 15 s), so the button stays off until the run shows up.
@@ -1003,7 +1216,7 @@ async function loadTeam(force) {
         if (changed || force || wasStarting !== T.starting) renderTeam();
       }
     } catch (e) {
-      if (T.open && T.loadErr !== e.message) { T.loadErr = e.message; renderTeam(); }
+      if (T.open && mode === S.mode && T.loadErr !== e.message) { T.loadErr = e.message; renderTeam(); }
     } finally { T.loading = false; }
   }
   if (!T.open) return;
@@ -1087,19 +1300,40 @@ function teamSpendLine(spend, cap) {  // "Today: US$0.41 of US$5.00 daily cap"
     pct >= 100 ? el("span", {class: "bad small"}, "Daily cap reached: new runs are refused until tomorrow.") : null);
 }
 
-function teamStatusCard(run, job, spend, cap) {
-  const spendLine = teamSpendLine(spend, cap);
-  if (!run) return el("div", {class: "card"}, el("span", {class: "muted"}, "No team run yet. Press Run morning sweep or Run daily briefing to start one."), spendLine);
-  const hasBudget = typeof run.budget === "number", running = TEAM_RUNNING.includes(run.status);
-  const pct = typeof run.cost === "number" && hasBudget && run.budget > 0 ? Math.min(100, 100 * run.cost / run.budget) : 0;
-  const costText = typeof run.cost !== "number" ? (hasBudget ? `Cost not reported yet; budget ${usd(run.budget)}` : "Cost not reported yet")
-    : hasBudget ? `${usd(run.cost)} of ${usd(run.budget)} budget` : usd(run.cost);
-  return el("div", {class: "card"},
-    el("div", {class: "actions"}, statusChip(run.status), running ? el("span", {class: "tdot", title: "Running"}) : null,
-      job ? el("span", {class: "chip"}, TEAM_JOB_NAMES[job] || job) : null,
-      el("b", {class: "tcost"}, costText), el("span", {class: "muted small mono", title: "Run id"}, run.id)),
-    el("div", {class: "bar"}, el("div", {style: `width:${pct.toFixed(1)}%` + (pct >= 80 ? ";background:var(--warn)" : "")})),
-    spendLine);
+// How long a finished run took, in seconds: from its "result" timeline item ("$0.17 of $2.00 budget, 12 turns, 200 s"), else that item's elapsed time.
+function runSeconds(timeline) {
+  const r = (Array.isArray(timeline) ? timeline : []).filter(it => it && it.kind === "result").pop();
+  if (!r) return null;
+  const m = /(\d+) s(?: \(|$)/.exec(String(r.text || ""));
+  if (m) return Number(m[1]);
+  const e = /^(\d+):(\d\d)$/.exec(String(r.elapsed || ""));
+  return e ? Number(e[1]) * 60 + Number(e[2]) : null;
+}
+// The "Now" line, always on top: the job, what the run is doing in words, the run's cost against its cap, today's spend against the daily cap.
+function teamNow(d, waitN, bots) {
+  const run = d.run, spendLine = teamSpendLine(d.spend_today, d.daily_budget);
+  if (!run) return el("div", {class: "card tnow"}, el("b", {class: "tnw"}, "No run yet"),
+    el("span", {class: "muted small"}, "Press Run morning sweep or Run daily briefing to start one."), spendLine);
+  let words, tone;
+  if (TEAM_RUNNING.includes(run.status)) {
+    const w = bots.find(b => b.status === "working" && b.id !== "head-of-staff") || bots.find(b => b.status === "working");  // the specialist doing the work, else the Head of Staff
+    words = "Running: " + (w && w.name ? w.name : "Head of Staff") + " is working"; tone = "tn-run";
+  } else if (["failed", "stopped", "interrupted", "paused"].includes(run.status)) {  // tested before the waiting cards: a run that failed after queueing drafts must say so on top
+    words = "Run " + run.status + (waitN ? ` · ${waitN} waiting for you` : ""); tone = run.status === "paused" ? "tn-wait" : "tn-bad";
+  } else if (waitN) { words = `Waiting for you: ${waitN} card${waitN === 1 ? "" : "s"}`; tone = "tn-wait"; }
+  else { const secs = runSeconds(d.timeline); words = secs == null ? "Done" : `Done in ${secs} s`; tone = "tn-done"; }
+  const hasCap = typeof run.budget === "number";
+  const pct = typeof run.cost === "number" && hasCap && run.budget > 0 ? Math.min(100, 100 * run.cost / run.budget) : 0;
+  const costText = typeof run.cost !== "number" ? (hasCap ? `Run cost not reported yet; cap ${usd(run.budget)}` : "Run cost not reported yet")
+    : hasCap ? `Run: ${usd(run.cost)} of ${usd(run.budget)} cap` : `Run: ${usd(run.cost)}`;
+  return el("div", {class: "card tnow"},
+    TEAM_RUNNING.includes(run.status) ? el("span", {class: "tdot", title: "Running"}) : null,
+    d.job ? el("span", {class: "chip"}, TEAM_JOB_NAMES[d.job] || d.job) : null,
+    el("b", {class: "tnw " + tone}, words),
+    el("span", {class: "tcbox"}, el("span", {}, costText),
+      el("div", {class: "bar", title: "Cost of this run against its cap"}, el("div", {style: `width:${pct.toFixed(1)}%` + (pct >= 80 ? ";background:var(--warn)" : "")}))),
+    spendLine,
+    el("span", {class: "muted small mono", title: "Run id"}, run.id));
 }
 
 function alertsStrip(alerts) {
@@ -1248,9 +1482,21 @@ function briefingCard(b) {
     el("div", {class: "pre tbbody"}, b.body));
 }
 
+// A long text shows 3 lines and a "more" toggle (the toggle appears after layout, only when the text is cut: see renderTeam). It flips in place, so a poll keeps the focus.
+function clampText(text, key) {
+  const open = T.tlOpen.has(key);
+  const box = el("div", {class: "tclamp" + (open ? " open" : "")}, text);
+  const btn = el("button", {class: "tmore", type: "button", hidden: true, "data-tmore": key, "aria-expanded": open ? "true" : "false"}, open ? "less" : "more");
+  btn.addEventListener("click", () => {
+    const now = box.classList.toggle("open");
+    now ? T.tlOpen.add(key) : T.tlOpen.delete(key);
+    btn.textContent = now ? "less" : "more"; btn.setAttribute("aria-expanded", now ? "true" : "false");
+  });
+  return [box, btn];
+}
 function timelineTable(items) {
   if (!items.length) return el("p", {class: "empty"}, "Nothing yet. The handoffs between the bots and every approval appear here as they happen.");
-  const rows = items.map(it => {
+  const rows = items.map((it, i) => {
     const raw = /^[a-z]+( [a-z]+)*$/.test(it.kind || "") ? it.kind : "other";  // "handoff", or two words such as "change proposed"
     const kind = raw.replace(/ /g, "-");  // the CSS class
     const text = String(it.text || "");
@@ -1259,19 +1505,190 @@ function timelineTable(items) {
       el("td", {class: "mono"}, it.clock || "-"),
       el("td", {class: "tw"}, el("b", {}, it.who || ""), it.to ? [" → ", el("b", {}, it.to)] : null),
       el("td", {}, el("span", {class: "chip tk tk-" + kind}, TL_KINDS[raw] || raw)),
-      el("td", {class: "tx" + (kind === "decision" ? (/^Rejected/.test(text) ? " rej" : /^Approved/.test(text) ? " app" : "") : "")}, text));
+      el("td", {class: "tx" + (kind === "decision" ? (/^Rejected/.test(text) ? " rej" : /^Approved/.test(text) ? " app" : "") : "")}, clampText(text, i + ":" + (it.clock || ""))));
   });
   return el("div", {class: "tblwrap tscroll", id: "tscroll"}, el("table", {class: "tltbl"},
     el("thead", {}, el("tr", {}, ["Elapsed", "Clock", "Who → to", "Kind", "Text"].map(h => el("th", {}, h)))),
     el("tbody", {}, rows)));
 }
 
+// The deal board: /api/team's "board" (team/deal_board.build): one card per demo deal, in columns by where the deal ended up in the run,
+// with every bot's decision on it and the rule it used. Empty columns are left out, except "Waiting for you". An older server has no board.
+const DEAL_COLUMNS = ["unchecked", "needs", "drafted", "checked", "waiting", "sent", "calls", "escalated", "none"];
+function dealCard(c) {
+  const decs = Array.isArray(c.decisions) ? c.decisions : [];
+  return el("div", {class: "kcard flat"},
+    el("div", {class: "dealhead"}, el("div", {class: "krow"}, el("b", {class: "sid"}, c.deal), c.stage ? el("span", {class: "chip"}, c.stage) : null),
+      c.client ? el("div", {class: "ktitle"}, c.client) : null),
+    decs.length ? el("ul", {class: "kdec"}, decs.map(d => el("li", {},
+      el("div", {class: "krow"}, el("b", {class: "small"}, d.bot), d.verdict ? verdictChip(d.verdict) : null, d.rule ? el("span", {class: "chip"}, "rule " + d.rule) : null),
+      d.text ? el("div", {class: "kdtext"}, d.text) : null))) : null);
+}
+function dealColumn(col) {
+  const k = DEAL_COLUMNS.includes(col.key) ? col.key : "unchecked";
+  return el("div", {class: "bcol dc-" + k},
+    el("h4", {}, el("span", {}, col.label || k), el("span", {class: "kcount", title: `${col.cards.length} deal${col.cards.length === 1 ? "" : "s"}`}, col.cards.length)),
+    col.cards.length ? col.cards.map(dealCard) : el("div", {class: "kempty"}, "No deals"));
+}
+// The board follows the latest SWEEP, not the latest run ("board_run": {id, job, created, clock}, or null when there has never been one).
+// A server without "board_run" built it from the latest run, so the title says that.
+function boardTitle(d) {
+  const br = d.board_run;
+  if (br && typeof br === "object") {
+    const m = /^(\d{1,2}):(\d\d)/.exec(String(br.clock || "")), t = m ? null : new Date(br.created);
+    const at = m ? m[1].padStart(2, "0") + ":" + m[2] : t && !isNaN(t) ? t.toLocaleTimeString([], {hour: "2-digit", minute: "2-digit", hour12: false}) : "";
+    return `From the ${br.job === "briefing" ? "briefing" : "sweep"}` + (at ? " at " + at : "");
+  }
+  if (br === null) return "No sweep yet";
+  return d.run ? "From the latest run" : "No run yet";
+}
+function dealBoardSection(d) {
+  const board = d.board, title = boardTitle(d);
+  if (!board || !Array.isArray(board.columns)) return section(title, el("p", {class: "empty"}, "The deal board is not available from this server."));
+  const cols = board.columns.filter(c => c && Array.isArray(c.cards)).map(c => ({...c, cards: c.cards.filter(card => card && typeof card === "object")}));
+  const total = cols.reduce((n, c) => n + c.cards.length, 0);
+  const noRun = d.board_run === null || (d.board_run === undefined && !d.run);
+  const note = !total ? "No deals yet. Reset demo data loads the fictional clients."
+    : noRun ? "No sweep has run yet, so no deal has been checked."
+    : `Where each deal ended up in this ${d.board_run === undefined ? "run" : "sweep"}, with every bot's decision on it and the rule it used.`;
+  return section(title, el("p", {class: "small muted"}, note),
+    total ? el("div", {class: "bscroll", id: "dscroll"}, el("div", {class: "bcols dcols"}, cols.filter(c => c.cards.length || c.key === "waiting").map(dealColumn))) : null);
+}
+
+// The Team tab: the bots from /api/team "bots" drawn as a flow (Head of Staff -> Pipeline checker -> Follow-up writer and Call-list writer
+// side by side -> Compliance checker), the Briefing writer on its own for the daily briefing job. A card opens that bot's decisions under the flow.
+// Every key of a bot may be missing (an older server, or a presentation-mode scrub that dropped it): the card just leaves that part out.
+const BOT_FLOW = [["head-of-staff"], ["pipeline-checker"], ["followup-writer", "call-list-writer"], ["compliance-checker"]];
+const BOT_SIDE = "briefing-writer";
+const BOT_STATUS = {working: "working", done: "done", waiting: "waiting for you", idle: "idle", "not-in-job": "not in this job", "no-run": "no run yet"};
+const strs = v => (Array.isArray(v) ? v : []).filter(x => x != null && x !== "").map(String);
+function botCard(b) {
+  const id = String(b.id), sel = T.bot === id, st = word(b.status) || "unknown";
+  const tools = Array.isArray(b.tools) ? strs(b.tools) : null, n = (Array.isArray(b.decisions) ? b.decisions : []).filter(x => x && typeof x === "object").length;
+  return el("button", {class: "tbot tb-" + st + (sel ? " sel" : ""), type: "button", "data-bot": id, "aria-expanded": sel ? "true" : "false", "aria-controls": sel ? "tdec" : null,
+    title: n ? "Show what this bot decided" : "This bot has no decisions to show",
+    onclick: () => {  // a button: Enter and Space click it too
+      T.bot = sel ? null : id; T.focus = ["data-bot", id]; renderTeam();
+      if (T.bot) $("tdec")?.scrollIntoView({block: "nearest"});  // on a narrow screen the detail is below the whole flow: bring it into view (a click only, never a poll)
+    }},
+    el("div", {class: "tbtop"}, el("b", {class: "tbname"}, b.name || id), el("span", {class: "chip bst-" + st}, BOT_STATUS[st] || st)),
+    b.job ? el("div", {class: "small muted tbjob"}, b.job) : null,
+    el("div", {class: "krow"}, typeof b.model === "string" && b.model ? modelChip(b.model) : null,
+      tools ? el("span", {class: "chip", title: tools.join(", ") || "No tools"}, `${tools.length} tool${tools.length === 1 ? "" : "s"}`) : null),
+    b.summary ? el("div", {class: "tbsum"}, b.summary) : null,
+    el("div", {class: "tbfoot small muted"}, (n ? `${n} decision${n === 1 ? "" : "s"}` : "No decisions") + (sel ? " shown below" : " ▸")));
+}
+function botFlow(bots) {
+  const by = new Map(bots.map(b => [String(b.id), b]));
+  const stages = BOT_FLOW.map(ids => ids.map(i => by.get(i)).filter(Boolean)).filter(s => s.length);
+  const flow = el("div", {class: "tflow"});
+  stages.forEach((s, i) => {
+    if (i) flow.append(el("span", {class: "tarrow", "aria-hidden": "true"}, "→"));
+    flow.append(el("div", {class: "tstage"}, s.map(botCard)));
+  });
+  const side = by.get(BOT_SIDE), known = new Set([...BOT_FLOW.flat(), BOT_SIDE]), others = bots.filter(b => !known.has(String(b.id)));
+  return [el("div", {class: "tflowwrap"},
+    stages.length ? el("div", {class: "tgroup"}, el("div", {class: "tglabel"}, "morning sweep job"), flow) : null,
+    side ? el("div", {class: "tside"}, el("div", {class: "tglabel"}, "daily briefing job"), botCard(side)) : null),
+    others.length ? el("div", {class: "tcards", style: "margin-top:12px"}, others.map(botCard)) : null];
+}
+function botDetail(bots) {
+  const b = bots.find(x => String(x.id) === T.bot);
+  if (!b) return el("p", {class: "small muted", style: "margin-top:12px"}, "Click a bot to see what it decided, which prompt it follows and which rules it reads.");
+  const decs = (Array.isArray(b.decisions) ? b.decisions : []).filter(x => x && typeof x === "object"), st = word(b.status);
+  const rules = strs(b.rule_files);
+  const none = st === "no-run" ? "No run yet, so no decisions." : st === "not-in-job" ? "This bot takes no part in the latest run's job." : "This bot has not decided anything in this run.";
+  return el("div", {class: "card tdecs", id: "tdec", role: "region", "aria-label": `Decisions by ${b.name || b.id}`},
+    el("div", {class: "ctitle"}, el("b", {}, b.name || b.id), el("span", {class: "chip bst-" + (st || "idle")}, BOT_STATUS[st] || st || "unknown"),
+      el("span", {class: "muted small"}, `${decs.length} decision${decs.length === 1 ? "" : "s"}`),
+      el("span", {class: "grow", style: "flex:1"}), el("button", {class: "btn", type: "button", "data-bot-close": String(b.id), onclick: () => { T.focus = ["data-bot", String(b.id)]; T.bot = null; renderTeam(); }}, "Close")),
+    b.prompt_file ? el("div", {class: "small tmeta"}, el("span", {class: "muted"}, "Prompt: "), el("span", {class: "mono"}, b.prompt_file)) : null,
+    rules.length ? el("div", {class: "small tmeta"}, el("span", {class: "muted"}, "Rules it reads: "),
+      rules.map((p, i) => [i ? ", " : "", el("span", {class: "mono"}, p)])) : null,
+    decs.length ? el("ul", {class: "tdl"}, decs.map(x => {
+      const rule = String(x.rule == null ? "" : x.rule).replace(/^rule\s*/i, "");
+      return el("li", {}, x.deal ? el("b", {class: "sid"}, x.deal) : null, x.verdict ? verdictChip(String(x.verdict)) : null,
+        rule ? el("span", {class: "chip"}, "rule " + rule) : null, x.text ? el("div", {class: "kdtext"}, x.text) : null);
+    })) : el("p", {class: "empty"}, none));
+}
+function teamBotsTab(bots) {
+  if (!bots.length) return section("Bots", el("p", {class: "empty"}, "The list of bots is not available from this server. Restart the dashboard to load the newer version."));
+  return section("Who does what", ...botFlow(bots), botDetail(bots));
+}
+
+// Rules tab: where each bot's prompt and rules live on disk, then the file list and the outbox. A bot without the keys is left out.
+function rulesWhere(bots) {
+  const rows = bots.filter(b => b.prompt_file || strs(b.rule_files).length);
+  return section("Where the rules live",
+    rows.length ? el("div", {class: "tblwrap"}, el("table", {class: "trtbl"},
+      el("thead", {}, el("tr", {}, ["Bot", "Prompt file", "Rule files"].map(h => el("th", {}, h)))),
+      el("tbody", {}, rows.map(b => el("tr", {}, el("td", {}, el("b", {}, b.name || b.id)),
+        el("td", {class: "mono"}, b.prompt_file || "-"),
+        el("td", {class: "mono"}, strs(b.rule_files).length ? strs(b.rule_files).map(p => el("div", {}, p)) : "-")))))) : null,
+    el("p", {class: "small"}, "Edit a rule file and save. The next run reads it. Nothing to redeploy."),
+    el("p", {class: "small"}, "Hard limits in rules/guardrails.json are checked by the server in code, so a bot can't skip them."));
+}
+
+// Tabs: role=tablist/tab/tabpanel, arrow keys + Home/End move and select (the selection is T.tab, kept across polls), roving tabindex.
+const TEAM_TABS = [["team", "Team"], ["waiting", "Waiting for you"], ["board", "Deal board"], ["briefing", "Briefing"], ["schedules", "Schedules"], ["timeline", "Timeline"], ["rules", "Rules"]];
+function teamTabs(waitN) {
+  const bar = el("div", {class: "ttabs", role: "tablist", "aria-label": "Bot team sections"});
+  const pick = key => { T.tab = key; T.focus = ["data-ttab", key]; renderTeam(); };
+  TEAM_TABS.forEach(([key, label], i) => {
+    const on = T.tab === key;
+    const btn = el("button", {class: "ttab" + (on ? " on" : "") + (key === "waiting" && waitN ? " attn" : ""), type: "button", role: "tab", id: "ttab-" + key, "data-ttab": key,
+      "aria-selected": on ? "true" : "false", "aria-controls": "tpanel", tabindex: on ? "0" : "-1"}, key === "waiting" ? `${label} (${waitN})` : label);
+    btn.addEventListener("click", () => pick(key));
+    btn.addEventListener("keydown", ev => {
+      const to = ev.key === "ArrowRight" ? (i + 1) % TEAM_TABS.length : ev.key === "ArrowLeft" ? (i + TEAM_TABS.length - 1) % TEAM_TABS.length
+        : ev.key === "Home" ? 0 : ev.key === "End" ? TEAM_TABS.length - 1 : -1;
+      if (to < 0 || ev.altKey || ev.ctrlKey || ev.metaKey) return;
+      ev.preventDefault();
+      pick(TEAM_TABS[to][0]);
+    });
+    bar.append(btn);
+  });
+  return bar;
+}
+function teamPanel(d, c) {
+  const {pending, escs, calls, bots, running} = c;
+  let kids;
+  if (T.tab === "waiting") {
+    kids = [section(`Approvals (${pending.length} waiting)`, pending.length ? el("div", {class: "tcards"}, pending.map(approvalCard))
+        : el("p", {class: "empty"}, running ? "Nothing waiting yet. Drafts and CRM change proposals appear here once they pass the checks." : "Nothing waiting for approval.")),
+      section(`Needs a person (${escs.length})`, escs.length ? el("div", {class: "tcards"}, escs.map(escalationCard))
+        : el("p", {class: "empty"}, "Nothing. When a bot hits an error or a check fails twice, it stops and asks here."))];
+  } else if (T.tab === "board") {
+    const decided = (Array.isArray(d.actions) ? d.actions : []).filter(a => a && a.status !== "pending");
+    kids = [dealBoardSection(d),
+      section(`Call list (${calls.length})`, calls.length ? el("div", {class: "tcards"}, calls.map(callCard))
+        : el("p", {class: "empty"}, "No calls to make. A rejected message with a call request lands here.")),
+      section(`Decided and sent (${decided.length})`, decided.length ? decided.map(decidedRow) : el("p", {class: "empty"}, "None yet."))];
+  } else if (T.tab === "briefing") {
+    kids = [section("Founder's briefing", el("div", {style: "max-width:900px"}, briefingCard(d.briefing)))];
+  } else if (T.tab === "schedules") {
+    kids = [section("Schedules", c.scheds.length ? el("div", {class: "tsched"}, c.scheds.map(s => scheduleCard(s, running))) : el("p", {class: "empty"}, "No schedules."))];
+  } else if (T.tab === "timeline") {
+    kids = [section("Timeline", timelineTable(Array.isArray(d.timeline) ? d.timeline : []))];
+  } else if (T.tab === "rules") {
+    const rules = strs(d.rules);
+    kids = [rulesWhere(bots),
+      section("Rule files: edit one and the next run uses it", det("team:rules", `${rules.length} file${rules.length === 1 ? "" : "s"}`,
+        rules.map(p => el("div", {class: "trule"}, el("span", {class: "mono"}, p), copyBtn(p)))),
+        d.outbox ? el("div", {class: "trule"}, el("span", {class: "small muted"}, "Outbox folder"), el("span", {class: "mono"}, d.outbox), copyBtn(d.outbox)) : null)];
+  } else {
+    kids = [teamBotsTab(bots)];
+  }
+  return el("div", {class: "tpanel", role: "tabpanel", id: "tpanel", tabindex: "0", "aria-labelledby": "ttab-" + T.tab}, kids);
+}
+
 function renderTeam() {
   const root = $("twrap"), d = T.data;
   if (!root) return;
-  const running = teamRunning();
-  const pending = d ? d.actions.filter(a => a.status === "pending").sort((x, y) => x.id - y.id) : [];
-  const escs = d?.escalations || [], calls = d?.call_tasks || [], alerts = d?.alerts || [], scheds = d?.schedules || [];
+  const running = teamRunning(), arr = v => Array.isArray(v) ? v : [];
+  const pending = d ? arr(d.actions).filter(a => a && a.status === "pending").sort((x, y) => x.id - y.id) : [];
+  const escs = arr(d?.escalations), calls = arr(d?.call_tasks), alerts = arr(d?.alerts), scheds = arr(d?.schedules);
+  const bots = arr(d?.bots).filter(b => b && typeof b === "object" && b.id != null);
   if (d) {  // a card that is gone (decided somewhere else) can't show its error or input box any more: say it at the top instead
     const there = key => {
       const i = key.indexOf(":"), kind = key.slice(0, i), id = key.slice(i + 1);
@@ -1285,15 +1702,19 @@ function renderTeam() {
     if (T.reject && !pending.some(a => a.id === T.reject.id)) T.reject = null;
     if (T.resolve && !escs.some(e => e.id === T.resolve.id)) T.resolve = null;
   }
-  const tl = $("tscroll"), prevTop = tl ? tl.scrollTop : 0;
+  if (!TEAM_TABS.some(t => t[0] === T.tab)) T.tab = "team";
+  if (T.bot && !bots.some(b => String(b.id) === T.bot)) T.bot = null;
+  const waitN = pending.length + escs.length;  // the number on the "Waiting for you" tab: approvals + open escalations
+  const tl = $("tscroll"), prevTop = tl ? tl.scrollTop : 0, dsc = $("dscroll"), prevLeft = dsc ? dsc.scrollLeft : 0;
   const follow = !tl || tl.scrollHeight - tl.scrollTop - tl.clientHeight < 40;  // at the bottom: keep following the newest row
-  const ae = document.activeElement?.dataset;  // a note being typed keeps its focus (and caret) through the redraw
-  const typing = ae?.rejectNote ? ["data-reject-note", ae.rejectNote] : ae?.resolveNote ? ["data-resolve-note", ae.resolveNote] : null;
+  const ae = document.activeElement?.dataset;  // a note being typed, a tab, a bot card, the detail's Close button or a timeline more/less keeps its focus (and caret) through the redraw
+  const typing = ae?.rejectNote ? ["data-reject-note", ae.rejectNote] : ae?.resolveNote ? ["data-resolve-note", ae.resolveNote]
+    : ae?.ttab ? ["data-ttab", ae.ttab] : ae?.bot ? ["data-bot", ae.bot] : ae?.botClose ? ["data-bot-close", ae.botClose] : ae?.tmore ? ["data-tmore", ae.tmore] : null;
   const startBtn = (job, label, primary) => el("button", {class: "btn" + (primary ? " primary" : ""), disabled: T.starting || running || !d || null,
     title: running ? "A team run is already running" : null, onclick: () => teamStart(job)}, T.starting === job ? "Starting..." : label);
   const header = el("div", {class: "phead"},
     el("div", {}, el("h2", {}, "Bot team"),
-      el("div", {class: "muted small"}, "A Head of Staff and specialist bots run the morning pipeline sweep and the founder's daily briefing. A person approves every message and every CRM change before it happens.")),
+      el("div", {class: "muted small"}, "A Head of Staff and specialist bots run the morning sweep and the daily briefing. A person approves every message and CRM change.")),
     el("div", {class: "actions"},
       startBtn("sweep", "Run morning sweep", true), startBtn("briefing", "Run daily briefing", false),
       T.confirmReset
@@ -1304,38 +1725,499 @@ function renderTeam() {
   const msgs = [T.loadErr ? el("div", {class: "bad small", role: "alert"}, "Could not load the team view: " + T.loadErr) : null,
     T.err ? el("div", {class: "bad small", role: "alert"}, T.err) : null,
     T.info ? el("div", {class: "good small"}, T.info) : null];
-  const body = [];
-  if (d) {
-    const decided = d.actions.filter(a => a.status !== "pending");
-    body.push(
-      scheds.length ? section("Schedules", el("div", {class: "tsched"}, scheds.map(s => scheduleCard(s, running)))) : null,
-      el("div", {class: "tgrid"},
-        el("div", {},
-          section(`Approvals (${pending.length} waiting)`, pending.length ? pending.map(approvalCard)
-            : el("p", {class: "empty"}, running ? "Nothing waiting yet. Drafts and CRM change proposals appear here once they pass the checks." : "Nothing waiting for approval.")),
-          section(`Needs a person (${escs.length})`, escs.length ? escs.map(escalationCard)
-            : el("p", {class: "empty"}, "Nothing. When a bot hits an error or a check fails twice, it stops and asks here.")),
-          section(`Call list (${calls.length})`, calls.length ? calls.map(callCard)
-            : el("p", {class: "empty"}, "No calls to make. A rejected message with a call request lands here.")),
-          section(`Decided and sent (${decided.length})`, decided.length ? decided.map(decidedRow) : el("p", {class: "empty"}, "None yet."))),
-        el("div", {},
-          section("Founder's briefing", briefingCard(d.briefing)),
-          section("Timeline", timelineTable(d.timeline)))),
-      section("Rule files: edit one and the next run uses it", det("team:rules", `${d.rules.length} files`,
-        d.rules.map(p => el("div", {class: "trule"}, el("span", {class: "mono"}, p), copyBtn(p)))),
-        d.outbox ? el("div", {class: "trule"}, el("span", {class: "small muted"}, "Outbox folder"), el("span", {class: "mono"}, d.outbox), copyBtn(d.outbox)) : null));
+  fill(root, [header,
+    el("div", {class: "tbanner", title: "Sent messages are written to a local outbox folder"}, "Demo data: fictional clients. Nothing leaves this PC."),
+    msgs, d ? alertsStrip(alerts) : null,
+    d ? teamNow(d, waitN, bots) : el("p", {class: "muted"}, T.loadErr ? "" : "Loading..."),
+    d ? teamTabs(waitN) : null, d ? teamPanel(d, {pending, escs, calls, bots, scheds, running}) : null]);
+  for (const box of root.querySelectorAll(".tclamp")) {  // show "more" only where the text is cut off (or already open, to close it again)
+    if (box.classList.contains("open") || box.scrollHeight > box.clientHeight + 1) box.nextElementSibling.hidden = false;
   }
-  fill(root, [header, el("div", {class: "tbanner"}, "Demo data: fictional clients. Nothing leaves this PC; sent messages go to a local outbox folder."),
-    msgs, d ? alertsStrip(alerts) : null, d ? teamStatusCard(d.run, d.job, d.spend_today, d.daily_budget) : el("p", {class: "muted"}, T.loadErr ? "" : "Loading..."), body]);
-  const tl2 = $("tscroll");
+  const tl2 = $("tscroll"), dsc2 = $("dscroll");
   if (tl2) tl2.scrollTop = follow ? tl2.scrollHeight : prevTop;
-  const want = T.focus || typing;  // T.focus: a note box that was just opened
+  if (dsc2) dsc2.scrollLeft = prevLeft;
+  const want = T.focus || typing, fromClick = !!T.focus;  // T.focus: a note box, tab or card that a click or key just opened
   T.focus = null;
   if (want) {
-    const inp = root.querySelector(`input[${want[0]}="${CSS.escape(String(want[1]))}"]`);
-    if (inp && !inp.disabled) { inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length); }
+    const inp = root.querySelector(`[${want[0]}="${CSS.escape(String(want[1]))}"]`);
+    // A redraw from a poll puts the focus back without scrolling: a reader who scrolled away from the focused element is not pulled back to it every 10 s.
+    if (inp && !inp.disabled) { inp.focus(fromClick ? undefined : {preventScroll: true}); if (inp.tagName === "INPUT") inp.setSelectionRange(inp.value.length, inp.value.length); }
   }
 }
+
+// ---------------------------------------------------------------- tickets 24/7
+// The ticket watcher's view: Jira tickets labelled for the agent become orchestrator runs in an agent copy of the target repo.
+// Everything from /api/tickets is shown through el()/textContent; nothing from the API is parsed as markup.
+// K.busy holds one key per request in flight ("toggle", "check", "test", "save", "ack:3", "ack:all", "rel:LANE-1"); K.cardErr uses the same keys.
+// K.seq is bumped when a load starts and when an action ends: an answer fetched under an older value may predate the action and is dropped.
+// K.focus is a control (its data-kf) to focus after the next redraw, kept while a request is in flight (a button disabled by its own request loses focus).
+const K = {open: false, data: null, sig: "", loadErr: "", err: "", info: "", timer: null, clock: null, loading: false, again: false, seq: 0, gen: 0,
+  busy: new Set(), cardErr: {}, focus: null, prevHash: null, settingsOpen: false, form: null, dirty: false, formErr: "", test: null, confirm: null, more: new Set()};
+const K_STATES = {watching: ["Watching", "good"], off: ["Off", ""], waiting: ["Waiting", "blue"], error: ["Error", "bad"],
+  "no-lock": ["Another dashboard is watching", "warn"], "setup needed": ["Setup needed", "warn"], setup: ["Setting up the agent copy", "blue"]};
+const K_REASONS = {off: "The watcher is off: no ticket is picked up and Jira is not called.", watching: ""};
+const K_COLUMNS = [["working", "Working"], ["waiting-limit", "Waiting for the usage limit"], ["review", "In review"], ["blocked", "Needs a person"]];
+const K_EMPTY = {working: "Nothing running", "waiting-limit": "Nothing waiting", review: "Nothing to review", blocked: "Nothing stuck"};
+const K_LIMITS = {five_hour: "5-hour", seven_day: "weekly"};
+const kNum = v => typeof v === "number" && isFinite(v) ? v : null;
+const kn = v => kNum(v) ?? 0;
+const kArr = v => Array.isArray(v) ? v : [];
+const kObj = v => v && typeof v === "object" && !Array.isArray(v) ? v : {};
+const kLast = p => String(p || "").split(/[\\/]/).filter(Boolean).pop() || "";
+function kTime(v) {  // stored times are UTC ISO text; the usage limit's reset time is epoch seconds
+  if (v == null || v === "" || v === false) return null;
+  const t = typeof v === "number" ? new Date(v < 1e11 ? v * 1000 : v) : new Date(v);
+  return isNaN(t) ? null : t;
+}
+const kClock = t => t.toLocaleTimeString([], {hour: "2-digit", minute: "2-digit", hour12: false});
+function kWhen(v) {  // "14:02" today, "13 Dec 14:02" on another day
+  const t = kTime(v);
+  if (!t) return "";
+  return t.toDateString() === new Date().toDateString() ? kClock(t) : t.toLocaleDateString([], {day: "numeric", month: "short"}) + " " + kClock(t);
+}
+function kSpan(sec) {  // "48 s", "5 min", "3 h 12 min", "2 d 4 h"
+  sec = Math.max(0, Math.round(sec));
+  if (sec < 120) return sec + " s";
+  if (sec < 7200) return Math.floor(sec / 60) + " min";
+  if (sec < 172800) { const h = Math.floor(sec / 3600), m = Math.floor(sec % 3600 / 60); return h + " h" + (m ? " " + m + " min" : ""); }
+  const d = Math.floor(sec / 86400), h = Math.floor(sec % 86400 / 3600);
+  return d + " d" + (h ? " " + h + " h" : "");
+}
+function kLiveText(kind, t) {
+  if (!t) return "-";
+  const s = (Date.now() - t.getTime()) / 1000;
+  if (kind === "ago") return s < 5 ? "just now" : kSpan(s) + " ago";
+  if (kind === "in") return s >= 0 ? "due now" : "in " + kSpan(-s);
+  return kSpan(s);  // "up": how long it has been going
+}
+// A time that keeps counting between two polls: the one-second ticker below rewrites these nodes in place (no redraw, so the focus stays).
+function kLive(kind, v) {
+  const t = kTime(v);
+  return el("span", {"data-kt": kind, "data-kv": t ? t.toISOString() : null}, kLiveText(kind, t));
+}
+function kTick() { for (const n of document.querySelectorAll("#kwrap [data-kt]")) n.textContent = kLiveText(n.dataset.kt, kTime(n.dataset.kv)); }
+
+function openTickets() {
+  if (K.open) return closeTickets();
+  if (T.open) closeTeam();  // one overlay at a time; closing it puts the hash back first
+  closeDrawer();
+  K.open = true; K.sig = "";
+  K.prevHash = /(^#|&)tickets$/.test(location.hash) ? null : location.hash;  // restored as it was on close, including &r=
+  $("ticketsBtn").classList.add("on");
+  document.body.append(el("div", {class: "teamview kview", id: "tickets"}, el("div", {class: "twrap", id: "kwrap", role: "region", "aria-label": "Tickets 24/7"}, el("p", {class: "muted"}, "Loading..."))));
+  history.replaceState(null, "", "#tickets");
+  K.clock = setInterval(kTick, 1000);
+  loadTickets(true);
+}
+function closeTickets() {
+  K.open = false; K.seq++; K.gen++;
+  clearTimeout(K.timer); clearInterval(K.clock);
+  K.test = null; K.confirm = null; K.err = ""; K.info = ""; K.focus = null;  // the test result names the account: it does not outlive the view
+  $("ticketsBtn").classList.remove("on");
+  $("tickets")?.remove();
+  const back = K.prevHash != null ? K.prevHash : S.current ? "#p=" + encodeURIComponent(S.current) : "";
+  history.replaceState(null, "", location.pathname + location.search + back);
+}
+$("ticketsBtn").addEventListener("click", openTickets);
+document.addEventListener("visibilitychange", () => { if (K.open && !document.hidden) loadTickets(); });
+
+// Polls every 5 s while open; nothing is fetched while the page is hidden or the live view covers it.
+async function loadTickets(force) {
+  clearTimeout(K.timer);
+  if (!K.open) return;
+  if (K.loading) { if (force) K.again = true; return; }  // the request in flight reschedules and repeats if asked to
+  if (!document.hidden && !LIVE.sid) {
+    K.loading = true;
+    const mode = S.mode, seq = ++K.seq;
+    try {
+      const d = await api("/api/tickets");
+      if (K.open && mode === S.mode && seq === K.seq) {  // dropped: presentation mode flipped, or an action finished, since this was sent
+        const sig = JSON.stringify(d), changed = sig !== K.sig || K.loadErr;
+        K.loadErr = ""; K.sig = sig; K.data = d;
+        if (changed || force) renderTickets();
+      } else if (K.open && seq !== K.seq) K.again = true;  // an action ended while this was on its way: ask again
+    } catch (e) {
+      if (K.open && mode === S.mode && K.loadErr !== e.message) { K.loadErr = e.message; renderTickets(); }
+    } finally { K.loading = false; }
+  }
+  if (!K.open) return;
+  clearTimeout(K.timer);
+  if (K.again) { K.again = false; return loadTickets(true); }
+  K.timer = setTimeout(loadTickets, 5000);
+}
+
+// One press = one request: the key stays busy until the request ends, so a double click, or Enter then a click, sends once.
+async function ticketsAct(key, path, body, done, focus) {
+  if (K.busy.has(key)) return;
+  K.err = ""; K.info = ""; K.busy.add(key); delete K.cardErr[key]; K.focus = focus || null; renderTickets();
+  try { const r = await api(path, body); if (done) done(r); }
+  catch (e) { K.cardErr[key] = e.message; }
+  K.busy.delete(key); K.seq++; renderTickets(); loadTickets(true);
+}
+const ticketsToggle = on => ticketsAct("toggle", "/api/tickets/toggle", {enabled: on}, () => { K.info = on ? "Watcher turned on." : "Watcher turned off."; }, "toggle");
+const ticketsCheck = () => ticketsAct("check", "/api/tickets/check", {}, () => { K.info = "Check queued: the watcher looks at Jira within a few seconds."; }, "check");
+const ticketsAck = id => ticketsAct("ack:" + id, "/api/tickets/alerts/ack", id === "all" ? {id: "all", all: true} : {id}, null, "ack:" + id);
+const ticketsRelease = key => ticketsAct("rel:" + key, "/api/tickets/release", {key}, () => { K.confirm = null; K.info = `Released ${key}: the watcher no longer tracks it. It is picked up again only if it is in To Do with the label.`; }, "relyes:" + key);
+async function ticketsTest() {
+  if (K.busy.has("test")) return;
+  const mode = S.mode, gen = K.gen;
+  K.err = ""; K.info = ""; K.test = null; K.busy.add("test"); delete K.cardErr.test; K.focus = "test"; renderTickets();
+  let r = null, msg = "";
+  try { r = kObj(await api("/api/tickets/test", {})); } catch (e) { msg = e.message; }
+  K.busy.delete("test");
+  if (!K.open || mode !== S.mode || gen !== K.gen) return;  // the view was closed, the mode flipped or the settings were saved meanwhile: that answer is for something else
+  if (r && r.ok === true) {
+    const names = kArr(r.transitions).map(String).filter(Boolean), n = kn(r.issues_seen);
+    K.test = {ok: true, text: `Connected as ${r.account || "an unnamed account"}. ` + (r.project_found === false ? "Project not found: check the project key."
+      : `Project found; ${n} ticket${n === 1 ? "" : "s"} visible; transitions: ${names.length ? names.join(", ") : "none seen (no ticket to read them from)"}.`)};
+  } else K.test = {ok: false, text: "Test failed: " + (msg || r?.error || "no answer from the server")};
+  K.seq++; renderTickets(); loadTickets(true);
+}
+const kHasBoard = t => typeof t.plan_name === "string" && t.plan_name !== "";  // presentation mode sends the project's alias, or null when that project is not shown
+function ticketsBoard(t) {  // the project Board view for the plan this ticket's run wrote
+  const name = t.plan_name, plan = kLast(t.plan_file) || null, ekey = "board:" + t.key;
+  delete K.cardErr[ekey];
+  if (!kHasBoard(t)) return;
+  if (PRES.on && !S.projects.some(p => p.name === name)) {  // selectProject writes the name into the address bar: only an id the projects list itself shows may go there
+    K.cardErr[ekey] = "This project is not shown in presentation mode."; K.focus = ekey; renderTickets(); return;
+  }
+  closeTickets();
+  selectProject(name, plan);
+}
+
+function kFormFrom(c) {
+  const tr = kObj(c.transitions), s = v => v == null ? "" : String(v);
+  return {site: s(c.site), email: s(c.email), project_key: s(c.project_key), label: s(c.label), allowed_reporters: kArr(c.allowed_reporters).join(", "),
+    target_path: s(c.target_path), base_branch: s(c.base_branch), setup_command: s(c.setup_command), t_start: s(tr.start), t_review: s(tr.review), t_blocked: s(tr.blocked),
+    poll_seconds: s(c.poll_seconds), max_parallel: s(c.max_parallel), max_tickets_per_day: s(c.max_tickets_per_day), daily_budget_usd: s(c.daily_budget_usd), run_budget_usd: s(c.run_budget_usd)};
+}
+const K_NUMBERS = [["poll_seconds", "Poll seconds"], ["max_parallel", "Max parallel"], ["max_tickets_per_day", "Tickets per day"], ["daily_budget_usd", "Daily US$"], ["run_budget_usd", "Per-run US$"]];
+function ticketsSave() {
+  if (K.busy.has("save") || !K.form) return;
+  const f = K.form, body = {site: f.site.trim(), email: f.email.trim(), project_key: f.project_key.trim(), label: f.label.trim(),
+    allowed_reporters: f.allowed_reporters.split(",").map(x => x.trim()).filter(Boolean), target_path: f.target_path.trim(), base_branch: f.base_branch.trim(),
+    setup_command: f.setup_command.trim(), transitions: {start: f.t_start.trim(), review: f.t_review.trim(), blocked: f.t_blocked.trim()}};
+  for (const [k, label] of K_NUMBERS) {  // a blank or non-number is said here; the ranges are the server's to check
+    const v = f[k].trim();
+    if (v === "" || !isFinite(Number(v))) { K.formErr = `${label} must be a number.`; K.focus = "f:" + k; renderTickets(); return; }
+    body[k] = Number(v);
+  }
+  const sent = JSON.stringify(f), mode = S.mode, gen = K.gen;
+  K.formErr = ""; K.err = ""; K.info = ""; K.busy.add("save"); K.focus = "save"; renderTickets();
+  api("/api/tickets/settings", body).then(r => {
+    const fresh = K.open && mode === S.mode && gen === K.gen;  // not: the view was closed or the mode flipped meanwhile (that answer is for something else)
+    K.info = "Settings saved."; K.gen++; K.test = null;
+    if (JSON.stringify(K.form) === sent) { K.dirty = false; K.form = null; }  // edits made while it was saving stay
+    if (fresh && r && typeof r.config === "object" && r.config && typeof r.watcher === "object" && r.watcher) { K.data = r; K.sig = JSON.stringify(r); K.loadErr = ""; }  // the POST answers with the same view as GET /api/tickets: the form follows the saved settings at once
+  }).catch(e => { K.formErr = e.message; }).then(() => { K.busy.delete("save"); K.seq++; renderTickets(); loadTickets(true); });
+}
+
+function kFieldBox(label, name, o = {}) {
+  const input = el("input", {type: o.type || "text", id: "kf-" + name, "data-kf": "f:" + name, value: K.form[name], list: o.list, placeholder: o.placeholder,
+    min: o.min, max: o.max, step: o.step, disabled: o.disabled || null, autocomplete: "off", spellcheck: "false"});
+  input.addEventListener("input", () => { K.form[name] = input.value; K.dirty = true; });
+  input.addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); ticketsSave(); } });  // same busy guard as the Save button
+  return el("label", {class: "kfield", for: "kf-" + name}, el("span", {}, label), input, o.hint ? el("span", {class: "muted small"}, o.hint) : null);
+}
+function ticketsSettings(d, cfg) {
+  const open = K.settingsOpen, busy = K.busy.has("save");
+  const present = cfg.token_present ?? d.token_present, source = cfg.token_source ?? d.token_source, file = cfg.token_file ?? d.token_file;
+  const tokenLine = present === true ? `Token: found (${source === "env" ? "environment variable" : source === "file" ? "file" : "unknown source"}).`
+    : `Token: not found. Save your Jira API token as one line in ${file || "the orchestrator folder as jira_token"}.`;
+  const head = el("div", {class: "ctitle"}, el("b", {}, "Settings"), el("span", {class: "muted small"}, "Where tickets come from, which repo they run in, and the caps."),
+    el("span", {style: "flex:1"}),
+    el("button", {class: "btn", type: "button", "data-kf": "settings", "aria-expanded": open ? "true" : "false", "aria-controls": "ksettings",
+      onclick: () => { K.settingsOpen = !K.settingsOpen; K.focus = "settings"; renderTickets(); }}, open ? "Hide settings" : "Show settings"));
+  if (!open) return el("section", {class: "card", id: "ksettings"}, head);
+  const paths = [...new Set(S.projects.map(p => p.path).filter(Boolean))];
+  return el("section", {class: "card", id: "ksettings"}, head,
+    el("p", {class: "small " + (present === true ? "good" : "warn"), style: "margin:8px 0 0"}, tokenLine),
+    el("div", {class: "kgrid"},
+      kFieldBox("Jira site", "site", {placeholder: "https://example.atlassian.net"}),
+      kFieldBox("Email", "email", {placeholder: "me@example.com", hint: "The Atlassian account the API token belongs to."}),
+      kFieldBox("Project key", "project_key", {placeholder: "LANE"}),
+      kFieldBox("Label", "label", {placeholder: "agent"}),
+      kFieldBox("Allowed reporters", "allowed_reporters", {hint: "Comma-separated account ids. Empty = only you."}),
+      kFieldBox("Target project", "target_path", {list: "ktargets", hint: "The repo the tickets are worked in. Pick one or type a folder."}),
+      kFieldBox("Base branch", "base_branch", {hint: "Empty = the branch the target repo is on when you first turn the watcher on."}),
+      kFieldBox("Setup command", "setup_command", {placeholder: "npm ci", hint: "Runs in the agent copy once, and again if you change it. No shell. Empty = none."})),
+    el("datalist", {id: "ktargets"}, paths.map(p => el("option", {value: p}))),
+    el("fieldset", {class: "kset"}, el("legend", {}, "Moves in Jira (a status name; empty = leave the ticket where it is)"),
+      el("div", {class: "kgrid", style: "margin-top:0"}, kFieldBox("When picked up", "t_start"), kFieldBox("When done", "t_review"), kFieldBox("When it needs a person", "t_blocked"))),
+    el("fieldset", {class: "kset"}, el("legend", {}, "Caps"),
+      el("div", {class: "kgrid", style: "margin-top:0"},
+        kFieldBox("Poll seconds", "poll_seconds", {type: "number", min: 30, max: 3600, step: 1, hint: "30 to 3600."}),
+        kFieldBox("Max parallel", "max_parallel", {type: "number", disabled: true, hint: "Fixed at 1: one agent copy is one slot."}),
+        kFieldBox("Tickets per day", "max_tickets_per_day", {type: "number", min: 1, max: 50, step: 1}),
+        kFieldBox("Daily US$", "daily_budget_usd", {type: "number", min: 0, step: "any", hint: "At API list prices."}),
+        kFieldBox("Per-run US$", "run_budget_usd", {type: "number", min: 0.5, max: 50, step: "any"}))),
+    el("div", {class: "ksave"},
+      el("button", {class: "btn primary", type: "button", "data-kf": "save", disabled: busy || null, onclick: ticketsSave}, busy ? "Saving..." : "Save"),
+      el("button", {class: "btn", type: "button", "data-kf": "reset", disabled: busy || !K.dirty || null, onclick: () => { K.form = null; K.dirty = false; K.formErr = ""; K.focus = "reset"; renderTickets(); }}, "Discard changes"),
+      K.formErr ? el("span", {class: "bad small", role: "alert"}, K.formErr) : null));
+}
+
+function kStatusStrip(d, cfg, w) {
+  const state = String(w.state || "off"), [label, tone] = K_STATES[state] || [state, ""];
+  const enabled = typeof cfg.enabled === "boolean" ? cfg.enabled : state !== "off";
+  const toggleBusy = K.busy.has("toggle"), checkBusy = K.busy.has("check"), testBusy = K.busy.has("test");
+  const reason = w.reason ? String(w.reason) : K_REASONS[state] || "";
+  const today = kObj(d.today), lim = d.limits && typeof d.limits === "object" ? d.limits : null;
+  const tn = kNum(today.tickets), tm = kNum(today.max_tickets), sp = kNum(today.spend), cap = kNum(today.cap);
+  const tone2 = (a, b) => a != null && b > 0 && a >= b ? "bad" : a != null && b > 0 && a >= b * 0.8 ? "warn" : "";
+  const spendPct = sp != null && cap > 0 ? Math.min(100, 100 * sp / cap) : 0;
+  const resets = lim ? kTime(lim.resets_at) : null;
+  const tokenMissing = (cfg.token_present ?? d.token_present) === false;
+  const since = kTime(w.started_at);
+  return el("div", {class: "card kstrip"},
+    el("div", {class: "ktop"},
+      el("span", {class: "kstate ks-" + (tone || "off"), role: "status"}, state === "watching" ? el("span", {class: "tdot", "aria-hidden": "true"}) : null, label),
+      reason ? el("span", {class: "kreason small muted"}, reason) : null,
+      el("div", {class: "kctl"},
+        el("span", {class: "klbl " + (enabled ? "good" : "muted")}, enabled ? "On" : "Off"),
+        el("button", {class: "tswitch" + (enabled ? " on" : ""), type: "button", role: "switch", "data-kf": "toggle", "aria-checked": enabled ? "true" : "false",
+          "aria-label": "Watcher: " + (enabled ? "on" : "off"), title: enabled ? "Switch the watcher off" : "Switch the watcher on", disabled: toggleBusy || null, onclick: () => ticketsToggle(!enabled)}),
+        el("button", {class: "btn", type: "button", "data-kf": "check", disabled: checkBusy || state === "off" || null,
+          title: state === "off" ? "Turn the watcher on first" : "Look at Jira now instead of waiting for the next check", onclick: ticketsCheck}, checkBusy ? "Queueing..." : "Check now"),
+        PRES.on ? null : el("button", {class: "btn", type: "button", "data-kf": "test", disabled: testBusy || null,
+          title: "Check the token and the project, and read the transitions. Changes nothing in Jira.", onclick: ticketsTest}, testBusy ? "Testing..." : "Test connection"),
+        !PRES.on && state === "setup needed" && !K.settingsOpen ? el("button", {class: "btn primary", type: "button", "data-kf": "opensettings",
+          onclick: () => { K.settingsOpen = true; K.focus = "f:site"; renderTickets(); $("ksettings")?.scrollIntoView({block: "nearest"}); }}, "Open settings") : null)),
+    el("div", {class: "kmeta"},
+      w.last_poll ? el("span", {}, "Last check ", kLive("ago", w.last_poll), w.next_poll && state !== "off" ? [" · next ", kLive("in", w.next_poll)] : null) : el("span", {class: "muted"}, "No check yet"),
+      since ? el("span", {}, "Watching since ", kWhen(w.started_at), " (", kLive("up", w.started_at), ")") : null,
+      el("span", {class: "muted"}, `${kn(w.polls_ok)} checks ok, ${kn(w.polls_failed)} failed` + (w.base_branch ? ` · base branch ${w.base_branch}` : ""))),
+    el("div", {class: "kmeta"},
+      tn != null && tm != null ? el("span", {class: tone2(tn, tm)}, `Today: ${tn} of ${tm} tickets`) : null,
+      sp != null && cap != null ? el("span", {class: "ktoday " + tone2(sp, cap)}, `${usd(sp)} of ${usd(cap)}`,
+        el("div", {class: "bar", title: "Spend of all ticket runs today"}, el("div", {style: `width:${spendPct.toFixed(1)}%` + (spendPct >= 100 ? ";background:var(--bad)" : spendPct >= 80 ? ";background:var(--warn)" : "")}))) : null,
+      lim ? el("span", {class: "chip " + (kn(lim.pct) >= 95 ? "st-failed" : "st-paused"), title: "The Claude plan's usage limit. New tickets wait for it to reset; a running ticket waits and resumes."},
+        `Claude ${K_LIMITS[lim.window] || String(lim.window || "usage")} window ${Math.round(kn(lim.pct))}%` + (resets ? ` · resets ${kClock(resets)}` : "")) : null),
+    w.last_error && (kn(w.polls_failed) > 0 || state === "error") ? el("div", {class: "bad small", style: "margin-top:7px"}, "Last Jira error: " + w.last_error) : null,
+    tokenMissing && !PRES.on ? el("div", {class: "warn small", style: "margin-top:7px"},
+      `Token: not found. Save your Jira API token as one line in ${cfg.token_file ?? d.token_file ?? "the orchestrator folder as jira_token"}.`) : null,
+    K.cardErr.toggle ? el("div", {class: "bad small", role: "alert", style: "margin-top:7px"}, K.cardErr.toggle) : null,
+    K.cardErr.check ? el("div", {class: "bad small", role: "alert", style: "margin-top:7px"}, K.cardErr.check) : null,
+    K.cardErr.test ? el("div", {class: "bad small", role: "alert", style: "margin-top:7px"}, K.cardErr.test) : null,
+    K.test ? el("div", {class: "ktest " + (K.test.ok ? "ok" : "fail"), role: K.test.ok ? "status" : "alert"}, K.test.text) : null);
+}
+
+function kAlerts(alerts) {
+  const all = alerts.filter(a => a && typeof a === "object"), live = all.filter(a => !a.acked), old = all.filter(a => a.acked);
+  if (!live.length && !old.length) return null;
+  const allKey = "ack:all", allBusy = K.busy.has(allKey);
+  const lvl = a => el("span", {class: "chip " + (a.level === "error" ? "tc-bad" : a.level === "warning" ? "tc-warn" : "tc-blue")}, a.level === "warning" ? "warning" : a.level || "info");
+  const done = old.length ? det("tk:acked", `Dismissed alerts (${old.length})`, el("ul", {class: "thist"}, old.map(a => el("li", {}, lvl(a), el("span", {class: "muted small"}, kWhen(a.ts)), el("span", {}, a.text))))) : null;
+  if (done) done.firstElementChild.dataset.kf = "det:acked";
+  return [live.length ? el("div", {class: "talerts" + (live.some(a => a.level === "error") ? " err" : ""), role: "region", "aria-label": "Alerts"},
+    el("div", {class: "ahead"}, el("span", {}, `Alerts (${live.length})`),
+      live.length > 1 && !PRES.on ? el("button", {class: "btn", type: "button", "data-kf": "ack:all", disabled: allBusy || null, onclick: () => ticketsAck("all")}, allBusy ? "Dismissing..." : "Dismiss all") : null),
+    K.cardErr[allKey] ? el("div", {class: "bad small", role: "alert"}, K.cardErr[allKey]) : null,
+    live.map(a => {
+      const key = "ack:" + a.id, busy = K.busy.has(key);
+      return el("div", {class: "talert"}, lvl(a), el("span", {class: "atx"}, a.text), el("span", {class: "muted small"}, kWhen(a.ts)),
+        PRES.on ? null : el("button", {class: "btn", type: "button", "data-kf": key, disabled: busy || allBusy || null, onclick: () => ticketsAck(a.id)}, busy ? "Dismissing..." : "Dismiss"),
+        K.cardErr[key] ? el("div", {class: "bad small", role: "alert", style: "flex-basis:100%"}, K.cardErr[key]) : null);
+    })) : null, done];
+}
+
+function ticketCard(t, col) {
+  const key = String(t.key || "?"), plan = t.plan && typeof t.plan === "object" ? t.plan : null;
+  const url = typeof t.url === "string" && /^https?:\/\//i.test(t.url) ? t.url : null;  // a link only for a web address
+  const ekey = "rel:" + key, busy = K.busy.has(ekey), confirming = K.confirm === key;
+  const resume = col === "waiting-limit" ? kWhen(t.resume_after) : "";
+  const times = (t.picked_at ? `Picked ${kWhen(t.picked_at)}` : "") + (t.finished_at ? ` · finished ${kWhen(t.finished_at)}` : "");
+  let release = null;
+  if (col === "blocked" && !PRES.on) release = confirming
+    ? el("div", {class: "kconfirm small"}, `Release ${key}? The watcher stops tracking it.`,
+      el("button", {class: "btn danger", type: "button", "data-kf": "relyes:" + key, disabled: busy || null, onclick: () => ticketsRelease(key)}, busy ? "Releasing..." : "Yes, release"),
+      el("button", {class: "btn", type: "button", "data-kf": "relno:" + key, disabled: busy || null, onclick: () => { K.confirm = null; K.focus = ekey; renderTickets(); }}, "Cancel"))
+    : el("button", {class: "btn", type: "button", "data-kf": ekey, title: "Stop tracking this ticket so it can be picked up again", onclick: () => { K.confirm = key; K.focus = "relno:" + key; renderTickets(); }}, "Release");
+  return el("div", {class: "kcard"}, el("div", {class: "kt"},
+    el("div", {class: "krow"},
+      url && !PRES.on ? el("a", {href: url, target: "_blank", rel: "noopener noreferrer", "data-kf": "link:" + key, title: "Open in Jira"}, key) : el("b", {class: "sid"}, key),
+      t.run_status ? statusChip(word(t.run_status)) : null,
+      kn(t.attempts) > 0 ? el("span", {class: "chip", title: "The run failed and was tried again"}, "retried") : null,
+      kn(t.resumes) > 0 ? el("span", {class: "chip", title: "The run was interrupted and resumed"}, `resumed x${kn(t.resumes)}`) : null),
+    el("div", {class: "ktitle"}, t.summary || ""),
+    times ? el("div", {class: "small muted kline"}, times) : null,
+    resume ? el("div", {class: "small warn kline"}, "Resumes after " + resume) : null,
+    plan ? el("div", {class: "small kline"}, `Plan: ${kn(plan.done)} of ${kn(plan.total)} steps`,
+      kn(plan.pass) || kn(plan.fix) ? ` · reviews ${kn(plan.pass)} PASS` + (kn(plan.fix) ? `, ${kn(plan.fix)} FIX` : "") : "",
+      plan.final ? [" · final review ", verdictChip(String(plan.final))] : "") : null,
+    el("div", {class: "small kline"}, `Cost ${usd(kn(t.cost))}`),
+    t.branch ? el("div", {class: "mono kline", title: "Branch in the agent copy (not pushed, not merged)"}, t.branch) : null,
+    t.note ? el("div", {class: "small kline" + (col === "blocked" ? " bad" : " muted")}, t.note) : null,
+    K.cardErr[ekey] ? el("div", {class: "bad small kline", role: "alert"}, K.cardErr[ekey]) : null,
+    K.cardErr["board:" + key] ? el("div", {class: "bad small kline", role: "alert"}, K.cardErr["board:" + key]) : null,
+    release || kHasBoard(t) ? el("div", {class: "krow kbtns"},
+      kHasBoard(t) ? el("button", {class: "btn", type: "button", "data-kf": "board:" + key, title: "Open the plan this run wrote, as a board", onclick: () => ticketsBoard(t)}, "Open plan board") : null,
+      release) : null));
+}
+function ticketColumns(tickets) {
+  const rows = tickets.filter(t => t && typeof t === "object").sort((a, b) => (kTime(b.picked_at)?.getTime() || 0) - (kTime(a.picked_at)?.getTime() || 0));
+  return el("div", {class: "bscroll", id: "kscroll"}, el("div", {class: "bcols kcols"}, K_COLUMNS.map(([k, label]) => {
+    const mine = rows.filter(t => t.state === k);
+    return el("div", {class: "bcol kc-" + k}, el("h4", {}, el("span", {}, label), el("span", {class: "kcount", title: `${mine.length} ticket${mine.length === 1 ? "" : "s"}`}, mine.length)),
+      mine.length ? mine.map(t => ticketCard(t, k)) : el("div", {class: "kempty"}, K_EMPTY[k]));
+  })));
+}
+
+function kClamp(text, key) {  // a long text shows 3 lines and a "more" toggle (shown after layout, only where the text is cut); it flips in place, so a poll keeps the focus
+  const open = K.more.has(key);
+  const box = el("div", {class: "tclamp" + (open ? " open" : "")}, text);
+  const btn = el("button", {class: "tmore", type: "button", hidden: true, "data-kf": "more:" + key, "aria-expanded": open ? "true" : "false"}, open ? "less" : "more");
+  btn.addEventListener("click", () => {
+    const now = box.classList.toggle("open");
+    now ? K.more.add(key) : K.more.delete(key);
+    btn.textContent = now ? "less" : "more"; btn.setAttribute("aria-expanded", now ? "true" : "false");
+  });
+  return [box, btn];
+}
+function ticketHistory(events) {
+  const rows = events.filter(e => e && typeof e === "object");
+  const oldestFirst = rows.length > 1 && String(rows[0].ts) < String(rows[rows.length - 1].ts);  // the list may come in either order: newest first on screen
+  const ordered = rows.map((e, i) => [e, i]).sort((a, b) => String(b[0].ts).localeCompare(String(a[0].ts)) || (oldestFirst ? b[1] - a[1] : a[1] - b[1])).map(x => x[0]);
+  if (!ordered.length) return el("p", {class: "empty"}, "Nothing yet. Every pickup, move, comment, wait and block is written here.");
+  return el("div", {class: "tblwrap tscroll"}, el("table", {class: "tltbl khist"},
+    el("thead", {}, el("tr", {}, ["Time", "Ticket", "What", "Text"].map(h => el("th", {}, h)))),
+    el("tbody", {}, ordered.map(e => {
+      const kind = /^[a-z-]+$/.test(e.kind || "") ? e.kind : "other";
+      return el("tr", {class: "tk kk-" + kind},
+        el("td", {class: "mono kw", title: String(e.ts || "")}, kWhen(e.ts) || "-"),
+        el("td", {class: "mono"}, e.key || "-"),
+        el("td", {}, el("span", {class: "chip tk"}, kind.replace(/-/g, " "))),
+        el("td", {class: "tx"}, kClamp(String(e.text || ""), `${e.ts}|${e.key}|${kind}|${String(e.text || "").slice(0, 24)}`)));
+    }))));
+}
+
+function renderTickets() {
+  const root = $("kwrap"), d = K.data;
+  if (!root) return;
+  const cfg = d ? kObj(d.config) : {}, w = d ? kObj(d.watcher) : {}, tickets = d ? kArr(d.tickets) : [], alerts = d ? kArr(d.alerts) : [];
+  if (d && (!K.form || !K.dirty)) K.form = kFormFrom(cfg);  // an untouched form follows the server; an edited one is never overwritten by a poll
+  if (d) {  // a card that is gone (released elsewhere, alert dismissed elsewhere) can't show its error or confirm box any more: say it at the top
+    for (const key of Object.keys(K.cardErr)) {
+      const i = key.indexOf(":");
+      if (i < 0) continue;
+      const kind = key.slice(0, i), id = key.slice(i + 1);
+      const there = kind === "rel" ? tickets.some(t => t && t.key === id) : kind === "ack" ? id === "all" ? alerts.filter(a => a && !a.acked).length > 1 : alerts.some(a => a && String(a.id) === id) : true;
+      if (!there) { K.err = K.cardErr[key]; delete K.cardErr[key]; }
+    }
+    if (K.confirm && !tickets.some(t => t && t.key === K.confirm && t.state === "blocked")) K.confirm = null;
+  }
+  const sc = $("kscroll"), left = sc ? sc.scrollLeft : 0, top = $("tickets")?.scrollTop || 0;
+  const ae = document.activeElement;  // a control, link or input in the view keeps its focus (and caret) through the redraw
+  const keep = ae && root.contains(ae) && ae.dataset.kf ? {k: ae.dataset.kf, a: ae.selectionStart, b: ae.selectionEnd} : null;
+  const label = cfg.label || "agent", target = kLast(cfg.target_path);
+  const msgs = [K.loadErr ? el("div", {class: "bad small", role: "alert"}, "Could not load the tickets view: " + K.loadErr
+      + (/no such route/i.test(K.loadErr) ? ". This dashboard is an older version: restart it to get the Tickets view." : "")) : null,
+    K.err ? el("div", {class: "bad small", role: "alert"}, K.err) : null,
+    K.info ? el("div", {class: "good small", role: "status"}, K.info) : null];
+  fill(root, [
+    el("div", {class: "phead"}, el("div", {},
+      el("h2", {}, "Tickets 24/7", PRES.on ? [" ", el("span", {class: "pbadge", style: "font-size:12px;vertical-align:3px"}, el("span", {class: "pdot"}), "Presentation mode: settings hidden")] : null),
+      el("div", {class: "muted small", style: "max-width:900px"},
+        `Takes Jira tickets labelled "${label}" from ${cfg.project_key || "the project set in Settings"}, runs each one through the orchestrator in an agent copy of ${target || "the target repo"}, and moves the ticket when it's done. A person reviews every branch; nothing is pushed or merged.`))),
+    msgs, d ? kAlerts(alerts) : null,
+    d ? kStatusStrip(d, cfg, w) : el("p", {class: "muted"}, K.loadErr ? "" : "Loading..."),
+    d ? section("Tickets", ticketColumns(tickets)) : null,
+    d ? section("History", ticketHistory(kArr(d.events))) : null,
+    d && !PRES.on ? ticketsSettings(d, cfg) : null]);
+  for (const box of root.querySelectorAll(".tclamp")) {  // show "more" only where the text is cut off (or already open, to close it again)
+    if (box.classList.contains("open") || box.scrollHeight > box.clientHeight + 1) box.nextElementSibling.hidden = false;
+  }
+  const sc2 = $("kscroll");
+  if (sc2) sc2.scrollLeft = left;
+  if ($("tickets")) $("tickets").scrollTop = top;
+  const find = k => root.querySelector(`[data-kf="${CSS.escape(k)}"]`);
+  let n = null, fromClick = false;
+  if (K.focus) {  // a control a click or key just opened or used
+    const c = find(K.focus);
+    if (c && !c.disabled) { n = c; fromClick = true; K.focus = null; }
+    else if (!K.busy.size || (keep && keep.k !== K.focus)) K.focus = null;  // kept only while the request that disabled it is in flight, and only until the reader moves on
+  }
+  if (!n && keep) n = find(keep.k);
+  if (n && !n.disabled) {
+    n.focus(fromClick ? undefined : {preventScroll: true});  // a redraw from a poll puts the focus back without scrolling
+    if (!fromClick && n === find(keep.k) && n.tagName === "INPUT" && keep.a != null) { try { n.setSelectionRange(keep.a, keep.b); } catch (e) { /* a number box has no caret */ } }
+  }
+}
+
+// ---------------------------------------------------------------- presentation mode
+// The server does the masking; this page only shows the switch, the badge and what the server still sends. A press is one request:
+// PRES.busy blocks a second one from a button or from the keyboard (Enter on a focused Yes, Esc on the note).
+function renderPresent() {
+  const btn = $("presentBtn");
+  btn.classList.toggle("on", PRES.on);
+  btn.setAttribute("aria-pressed", PRES.on ? "true" : "false");
+  btn.disabled = PRES.busy;
+  btn.title = PRES.on ? "Presentation mode is on. Press to turn it off." : "Mask client projects so the screen is safe to record";
+  fill($("pstate"), PRES.on ? el("span", {class: "pbadge", role: "status", title: "Only the projects in showcase.json are listed, and client titles and text are hidden by the server"},
+    el("span", {class: "pdot"}), "Presentation mode: client projects masked") : null);
+  $("pnote")?.remove();
+  if (!PRES.confirm && !PRES.note) return;
+  document.body.append(PRES.confirm
+    ? el("div", {class: "pnote", id: "pnote", role: "alertdialog", "aria-label": "Turn off presentation mode"}, el("b", {}, "Show real project names?"),
+      el("button", {class: "btn danger", id: "pyes", disabled: PRES.busy || null, onclick: () => presentSet(false)}, PRES.busy ? "Turning off..." : "Yes"),
+      el("button", {class: "btn", id: "pno", disabled: PRES.busy || null, onclick: closePresentNote}, "Cancel"))
+    : el("div", {class: "pnote err", id: "pnote", role: "alert"}, el("span", {class: "bad"}, PRES.note),
+      el("button", {class: "btn", onclick: closePresentNote}, "Dismiss")));
+}
+function closePresentNote() {
+  if (PRES.busy) return;
+  PRES.confirm = false; PRES.note = "";
+  renderPresent();
+}
+function presentClick() {
+  if (PRES.busy) return;
+  if (!PRES.on) return presentSet(true);
+  PRES.confirm = !PRES.confirm; PRES.note = "";
+  renderPresent();
+  $("pno")?.focus();  // the safe answer is the default one
+}
+async function presentSet(on) {
+  if (PRES.busy) return;
+  PRES.busy = true; PRES.seq++; PRES.note = ""; renderPresent();
+  try {
+    const r = await api("/api/settings", {presentation: on});
+    PRES.confirm = false; PRES.error = "";
+    const was = PRES.on;
+    PRES.on = r.presentation === true;
+    if (PRES.on !== was) resetView();
+  } catch (e) { PRES.confirm = false; PRES.note = e.message; }  // the server's 400 says what is missing; it is shown as it is
+  PRES.busy = false; PRES.seq++; renderPresent();
+  try { await loadProjects(); } catch (e) { setStatus(e.message); }
+}
+// The first view of a project must not show anything of the other mode: names differ (real folder vs opaque id), so drop the selection.
+function resetView() {
+  closeDrawer(); closeLive();
+  S.mode++;
+  S.current = null; S.detail = null; S.sig = ""; S.plan = null; S.planShown = null; S.board = null; S.boardErr = ""; S.projects = [];
+  if (T.open) { T.prevHash = ""; T.sig = ""; T.data = null; T.loadErr = ""; renderTeam(); loadTeam(true); }  // the other mode's team data (home paths, timeline text) must not stay on screen
+  if (K.open) { K.prevHash = ""; K.sig = ""; K.data = null; K.loadErr = ""; K.seq++; K.form = null; K.dirty = false; K.test = null; K.confirm = null; K.cardErr = {}; K.err = ""; K.info = ""; renderTickets(); loadTickets(true); }  // same for the ticket data (paths, account name, ticket text)
+  history.replaceState(null, "", location.pathname + location.search + (T.open ? "#team" : K.open ? "#tickets" : ""));
+  renderProjects();
+  $("main").replaceChildren(INTRO);
+}
+// Reads the switch from the server; true when it changed since the last read (another tab or the command line may flip it).
+async function loadSettings() {
+  let s;
+  const seq = PRES.seq;
+  try { s = await api("/api/settings"); } catch (e) { return false; }
+  if (seq !== PRES.seq || PRES.busy) return false;  // a toggle started or ended meanwhile: this read may predate it and would flip the switch back
+  const was = PRES.on, old = PRES.error, err = s.presentation === true && s.presentation_error ? String(s.presentation_error) : "";
+  PRES.on = s.presentation === true; PRES.error = err;
+  if (err !== old) {  // showcase.json went bad while the mode is on: say so (the switch still works), and clear it when it is fixed
+    if (err) PRES.note = err; else if (PRES.note === old) PRES.note = "";
+  }
+  if (PRES.on !== was || err !== old) renderPresent();  // not on every poll: that would rebuild the note under a focused button
+  return PRES.on !== was;
+}
+$("presentBtn").addEventListener("click", presentClick);
+const INTRO = $("main").firstElementChild;
+const header = document.querySelector("header");
+if (window.ResizeObserver) new ResizeObserver(() => document.documentElement.style.setProperty("--hh", header.offsetHeight + "px")).observe(header);  // the header wraps on narrow screens; things under it follow
 
 // ---------------------------------------------------------------- loop
 let tick = 0;
@@ -1344,24 +2226,31 @@ setInterval(async () => {
   if (document.hidden || S.busy) return;
   S.busy = true;
   try {
-    if (tick % 8 === 0) await loadProjects();
+    if (tick % 8 === 0) { if (await loadSettings()) resetView(); await loadProjects(); }
     if (!LIVE.sid) {  // while the live view is open it covers the page and refreshes itself
       if (S.current && tick % 2 === 0) await loadDetail();
       if (S.drawer && (S.drawer.type === "session" ? tick % 2 === 0 : ["planning", "executing", "running", "pausing", null].includes(S.runStatus) || tick % 5 === 0)) await pollDrawer();
     }
-  } catch (e) { setStatus("refresh failed: " + e.message); }
+  } catch (e) {
+    // A failed refresh may only mean presentation mode was switched elsewhere (a real folder name is no longer a project id, a hidden route
+    // answers 403): look at the switch first, and say nothing about a hidden route.
+    if (await loadSettings()) resetView();
+    else if (!e.hidden) setStatus("refresh failed: " + e.message);
+  }
   S.busy = false;
 }, 2000);
 (async () => {
   const hash = location.hash;  // read once: selecting the project rewrites it
   const wantModels = /(^#|&)models$/.test(hash);
   const wantTeam = /(^#|&)team$/.test(hash);
+  const wantTickets = /(^#|&)tickets$/.test(hash);
   const m = hash.match(/p=([^&]+)/);
   const run = hash.match(/r=([0-9a-f]{12})/);
   const liveSid = hash.match(/s=([0-9a-f-]{36})/);
-  await loadProjects();
+  await loadSettings();
+  try { await loadProjects(); } catch (e) { setStatus(e.message); }
   if (m) await selectProject(decodeURIComponent(m[1]));
-  else if (run) {
+  else if (run && !PRES.on) {  // runs and sessions are hidden in presentation mode
     try {
       const rr = await api(`/api/run?id=${run[1]}`);
       const norm = p => (p || "").replace(/\\/g, "/").toLowerCase().replace(/\/+$/, "");
@@ -1370,10 +2259,11 @@ setInterval(async () => {
       else setStatus(`Couldn't find a project in the list for run ${run[1]} (${rr.meta.project_path}).`);
     } catch (e) { setStatus(`Couldn't open run ${run[1]}: ${e.message}`); }
   }
-  if (S.current && run) openDrawer("run", run[1]);
-  if (liveSid) openLive(liveSid[1], run ? run[1] : null);
+  if (S.current && run && !PRES.on) openDrawer("run", run[1]);
+  if (liveSid && !PRES.on) openLive(liveSid[1], run ? run[1] : null);
   if (wantModels) openModels();
   if (wantTeam) openTeam();
+  else if (wantTickets) openTickets();
 })();
 </script>
 </body>

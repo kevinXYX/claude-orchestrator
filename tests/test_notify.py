@@ -116,7 +116,8 @@ class SettingsTest(unittest.TestCase):
         self.orch_dir.cleanup()
 
     def test_defaults_when_nothing_saved(self):
-        self.assertEqual(ui_server.settings(), {"notifications": True, "commit_steps": True, "queue_max_runs": 1})
+        self.assertEqual(ui_server.settings(), {"notifications": True, "commit_steps": True, "queue_max_runs": 1,
+                                                "presentation": False})
 
     def test_rejects_bad_values(self):
         with self.assertRaises(ValueError):
@@ -130,7 +131,7 @@ class SettingsTest(unittest.TestCase):
         with open(os.path.join(self.orch_dir.name, "config.json"), "w", encoding="utf-8") as f:
             json.dump({"roles": {"coder": {"model": "opus", "effort": "high"}}}, f)
         out = ui_server.save_settings({"notifications": False})
-        self.assertEqual(out, {"notifications": False, "commit_steps": True, "queue_max_runs": 1})
+        self.assertEqual(out, {"notifications": False, "commit_steps": True, "queue_max_runs": 1, "presentation": False})
         with open(os.path.join(self.orch_dir.name, "config.json"), encoding="utf-8") as f:
             cfg = json.load(f)
         self.assertEqual(cfg["roles"]["coder"]["model"], "opus")

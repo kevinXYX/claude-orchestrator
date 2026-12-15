@@ -67,6 +67,7 @@ Models: `opus`, `sonnet`, `haiku`, `fable`, `inherit` (same as the main thread),
 1. **In VS Code, as usual.** Give Claude the task. For multi-file coding work it writes a plan to `~/.claude/orchestrator/plans/<project>/`, sends coders to implement the steps, has the reviewer check each step and the final reviewer check the whole change, and reports back with test evidence.
 2. **Dashboard:** double-click **Claude Orchestrator** on the desktop (or `Claude Orchestrator.cmd` in this folder, or `python cco.py ui`). It opens http://127.0.0.1:8765 in your browser. The page only works while the small dashboard window is open; it can stay minimized. Launching it again while it's running just reopens the page. `python cco.py autostart on` starts it minimized every time you sign in to Windows (`autostart off` undoes it; `uninstall` removes it too). A run that was working when the PC shut down shows as interrupted; click **Continue** to resume it from its plan file.
    - The left column lists every project you've used Claude Code in, plus every git repo under `~/source/repos` (change with `project_roots` in config.json). Sessions started in another folder (say your home folder) that worked in a repo also show up under that repo, marked "from <folder>".
+   - **Board**, at the top of the project page: pick a task and see its steps as a kanban (To do, Coding, Review, Fixing, Done, Blocked). A card shows which agent has the step and its latest verdict. Click it to see every decision on that step (coder DONE/PARTIAL/BLOCKED, reviewer PASS/FIX/ESCALATE with the reason, planner notes), read from the plan's Log.
    - **Tasks** shows each plan with live step status (todo, coding, review, fixing, done, blocked) and its log.
    - **Sessions** shows context size, whether the cache is warm or cold, and running agents. Click a row to open the **Live view**.
    - **New task** starts a headless run in that project: plan first, you read the plan and approve (optionally with notes), then it executes. Paste (Ctrl+V), drop or pick up to 10 images (mockups, bug screenshots); they're saved with the run, and the planner passes their paths to every agent that needs them. You can pause, stop, continue and send follow-ups (with images) afterwards. It uses this PC's Claude Code sign-in, so it counts against your plan; there is nothing extra to connect.
@@ -88,6 +89,10 @@ A demo that shows a small team of bots working a fictional loan pipeline, with a
 - The sweep builds a call list for the call team, and the briefing gives the founder a short summary of the pipeline. Both show in the dashboard.
 - When something needs a person (a draft that fails the check twice, a guardrail refusal, a tool that fails twice), the Head of Staff raises an escalation. Only a person can resolve it.
 - The timeline lists every handoff, return, queued message, decision and send, with the time since the run started.
+- The page is split into tabs: **Team**, **Waiting for you**, **Deal board**, **Briefing**, **Schedules**, **Timeline** and **Rules**. A strip above the tabs shows the run's status, its cost against the run cap and today's team spend against the daily cap.
+- The **Team** tab shows each bot as a card in the order the work flows, with its model, its tools, its status in the run and a one-line summary. Click a card to see that bot's decisions, its prompt file and the rule files it reads.
+- The **Rules** tab starts with a table of where each bot's rules live. Edit a rule file and save; the next run reads it, with nothing to redeploy. The hard limits in `rules/guardrails.json` are checked by the server in code.
+- The **Deal board** shows the latest morning sweep and puts each deal in a column by where that sweep left it (Needs action, Drafted, Checked, Waiting for you, Sent, Call list, Escalated, No action) and lists every bot's decision on it: the pipeline checker's rule, the follow-up writer's draft, the compliance checker's PASS or FIX, the Head of Staff's queue or escalation, your approval and the send.
 - The cost of the run is shown against a budget cap.
 
 **How to run it**
@@ -144,6 +149,43 @@ Settings are in the `team` block of config.json. Every key is optional.
 | `retry_delay_seconds` | `120` | Wait before retrying a failed scheduled run |
 | `max_attempts` | `2` | Runs per scheduled slot, the first one included |
 
+## Tickets 24/7 (Jira)
+
+The dashboard can take its work from a Jira board and run unattended. A watcher checks one Jira project every minute for tickets with the label `agent` in the To Do column. It runs each one through the normal orchestrator workflow: a planner splits it into steps, coders write them, a reviewer checks every step and a final reviewer checks the whole change. Then it moves the ticket and comments on it. Open it with **Tickets 24/7** in the header.
+
+**How a ticket flows**
+1. The watcher picks the oldest matching ticket that you reported (or, when `allowed_reporters` is set, one reported by an account on that list), moves it to In Progress and comments with the run id and branch.
+2. The run works in an agent copy of the target repo: a git worktree under `~/.claude/orchestrator/worktrees/`, reset to the base branch before every ticket. Your own checkout is never touched. Each run makes its own `cco/` branch there. Nothing is pushed or merged.
+3. When the run ends with every plan step done and a final review PASS, the ticket moves to In Review with a comment: steps, review verdicts, branch, time and cost. Anything else (a stop, two failures, a missing or unfinished plan) puts it under **Needs a person** with a comment saying why. It stays there until you press **Release**.
+
+**What keeps it safe when nobody is watching**
+- One ticket at a time: the agent copy is one slot, and a paused or waiting ticket still holds it.
+- Caps: a spend cap per run (`--max-budget-usd`), tickets per day and spend per day. A ticket starts only if today's spend plus one run's cap still fits under the daily cap. A run that reached Claude but ended without a recorded cost counts as its full run cap; one that never started counts nothing. A run that crosses midnight counts on the day it started. When a cap stops pickups, the view says which one. A ticket whose run hits its own cap before finishing goes to **Needs a person**.
+- Claude usage limits: when the dashboard pauses a run for the plan limit, the ticket waits and resumes after the reset. A failed run is resumed once, an interrupted one (for example after a reboot) up to three times. A run you pause yourself stays paused.
+- Ticket text is passed to the planner as data inside a marked block. It can't choose the repo, the branch, the permissions or any limit.
+- The API token is read from `CCO_JIRA_TOKEN` or from `~/.claude/orchestrator/jira_token` (or `jira_token.txt`). The dashboard never shows it, logs it or sends it anywhere but your Jira site.
+- Alerts and Windows notifications for tickets that need a person, Jira errors and an agent copy with uncommitted changes. Its state lives in `~/.claude/orchestrator/tickets_state.json`, so a restart picks up where it left off. If the dashboard stops right after starting a run, the next check finds that run from its own record and carries on with it instead of starting the ticket again. Only one dashboard watches at a time (`tickets.lock`).
+
+**Set it up**
+1. Make a Jira Cloud site and a project with the columns To Do, In Progress, In Review and Done.
+2. Create an API token at https://id.atlassian.com/manage-profile/security/api-tokens and save it as one line in `~/.claude/orchestrator/jira_token`.
+3. In **Tickets 24/7 > Settings**, fill in the site (`https://<name>.atlassian.net`), your Atlassian e-mail, the project key, the target repo and, if the repo needs one, a setup command for the agent copy (for example `npm ci`). Save. While the setup command runs, the view says it's setting up the agent copy and settings wait until it ends.
+4. Press **Test connection**. It signs in, finds the project and lists the moves Jira allows, without changing anything.
+5. Turn the switch on. Label a ticket `agent` and it's picked up at the next check (or press **Check now**).
+
+The `tickets` block of config.json:
+
+| Key | Default | Meaning |
+|---|---|---|
+| `enabled` | `false` | The watcher's switch (also in the view) |
+| `site`, `email`, `project_key`, `label` | empty, empty, empty, `agent` | Where tickets come from |
+| `allowed_reporters` | `[]` | Jira account ids whose tickets are taken; empty means only the token's owner |
+| `target_path`, `worktree_path`, `base_branch` | empty | The repo, its agent copy (default `worktrees/<repo>-agent`) and the branch each ticket starts from (default: the repo's branch when you first turn it on) |
+| `setup_command` | empty | Runs in the agent copy with no shell: once, again when you change it or the agent copy is made again, and after a failure when you press **Check now**, save the settings or use the switch |
+| `transitions` | In Progress, In Review, empty | Jira statuses for picked up, done and needs a person (empty leaves the ticket where it is) |
+| `poll_seconds` | `60` | Time between checks, 30-3600 |
+| `run_budget_usd`, `daily_budget_usd`, `max_tickets_per_day` | `3`, `10`, `6` | The caps, at API list prices |
+
 ## Showing the dev team's real work
 
 `python cco.py showcase [--days N] [--out PATH]` writes one self-contained page that summarises what the planner, coders and reviewers did on chosen projects: tasks and steps from the plan files, agent runs by role, review verdicts and the newest tasks of each project. It reads `showcase.json` in the orchestrator home (`~/.claude/orchestrator`), never in the repo. Copy `docs/showcase.example.json` there and list your projects.
@@ -153,6 +195,16 @@ Settings are in the `team` block of config.json. Every key is optional.
 - The page goes to `~/.claude/orchestrator/showcase/index.html` by default. An `--out` inside the repo is refused, so the page and the config can't be committed by accident.
 
 An agent run counts for a project only when its brief names that project's plan file, so runs started without a plan are not counted. Run counts only reach back as far as Claude Code keeps transcripts.
+
+### Presentation mode
+
+**Presentation** in the dashboard header masks client projects on screen, for recordings and screen shares. It uses the same `showcase.json`, and it won't turn on (and says why) if that file is missing or invalid. While it's on:
+
+- Only the projects listed in `showcase.json` appear, under their aliases. A masked project's tasks show as "Task 1" and its steps as "Step S3", with who decided what but no text.
+- Sessions, runs, the queue, the live view and git are hidden, and project runs and other changes are refused until you turn it off.
+- Every answer the server sends is checked against the `never_show` names, the masked folder names, your home path and user name, drive paths and e-mail addresses, and anything that matches shows as "(hidden)". The check runs on the server, so the names never reach the browser.
+- The Bot team view keeps working, because its data is fictional. Home paths show as "~", and only the demo e-mail addresses (example.com) stay visible.
+- The Tickets 24/7 view keeps working too, without the Jira site address, ticket links or your e-mail. Its settings, Test connection, Release and alert buttons are off; the switch and Check now still work.
 
 ## How quality is protected
 
@@ -196,6 +248,7 @@ Slash commands and headless runs (`claude -p`, dashboard runs) are never held. I
 | `notifications` | `true` | Windows notifications for runs and the queue (Models > Settings) |
 | `commit_steps` | `true` | Default for "work on a git branch and commit each reviewed step" in New task |
 | `queue_max_runs` | 1 | Queued tasks that may run at once, 1-3 (runs you start yourself count too) |
+| `presentation` | `false` | Presentation mode, set with the **Presentation** button in the header; needs a valid `showcase.json` (see "Presentation mode") |
 
 **About the cost figures:** a run's total in the run list comes from Claude Code itself. Per-agent figures in the Live view come from the session logs: input and cache tokens are exact, but the logs under-record output (thinking) tokens, so treat them as a lower bound. All dollar amounts are API list prices, a proxy for plan usage.
 
@@ -216,5 +269,7 @@ Removes the agents, skill, hook and CLAUDE.md block, and puts back the `autoComp
 - `cco.py`: install, uninstall, status, roles, report, ui, autostart, team
 - `ui_server.py`, `ui/index.html`: the dashboard (Python standard library only, listens on 127.0.0.1, every action needs the page's token)
 - `team/`: the bot team demo (loan server, fictional data, rule files); see Bot team mode above
+- `jira_client.py`, `ticket_watch.py`: the Jira client and the ticket watcher's decisions; see Tickets 24/7 above
+- `run_git.py`: branch per run, and the agent copy (worktree) helpers
 - `agents/`, `skills/`, `hooks/`, `claude_md_block.md`, `config.json`: what gets installed (agent model/effort lines and the skill's Models list are filled in from the roles)
 - `tests/`: `python -m unittest discover -s tests`

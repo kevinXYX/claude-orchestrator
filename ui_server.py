@@ -26,11 +26,16 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 from zoneinfo import ZoneInfo
 
+import board
 import cco
+import jira_client
 import notify
+import present
 import run_git
+import showcase
 import task_queue
-from team import loan_crm, tool_names
+import ticket_watch
+from team import bots, deal_board, loan_crm, tool_names
 
 sys.path.insert(0, os.path.join(cco.REPO, "hooks"))
 os.environ.setdefault("CCO_HOME", cco.ORCH)  # share limits.json and config with the installed hooks, not the repo copy
@@ -42,6 +47,8 @@ log = logging.getLogger("cco.ui")
 PROJECTS = os.path.join(cco.CLAUDE, "projects")
 PLANS = os.path.join(cco.ORCH, "plans")
 RUNS = os.path.join(cco.ORCH, "runs")
+HOME = os.path.expanduser("~")  # presentation mode hides this folder and the user name in it
+DETAIL_PLANS = 10  # plans per project in /api/project, newest first (presentation mode's "task-<n>" counts these)
 ACTIVE_SECONDS = 120
 IMAGE_EXT = {".png": "image/png", ".jpg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp"}
 MAX_IMAGES, MAX_IMAGE_BYTES, MAX_BODY_BYTES = 10, 10 * 1024 * 1024, 150 * 1024 * 1024
@@ -509,16 +516,21 @@ def session_entry(path, m, cost_by_session, elsewhere=None):
             "cost_7d": cost_by_session.get(sid), "paused": is_paused(sid), "elsewhere": elsewhere}
 
 
-def project_detail(name):
+def project_home(name):
+    """(cwd, transcript folder or None for a repo-only project) of a dashboard project name; KeyError if there is none."""
     if name.startswith("repo:"):
-        cwd, pdir = name[5:], None
+        cwd = name[5:]
         if norm(cwd) not in {norm(p) for p in repo_folders()}:
             raise KeyError(name)
-    else:
-        pdir = os.path.join(PROJECTS, name)
-        if not os.path.isdir(pdir) or os.path.dirname(os.path.abspath(pdir)) != os.path.abspath(PROJECTS):
-            raise KeyError(name)
-        cwd = project_cwd(name)
+        return cwd, None
+    pdir = os.path.join(PROJECTS, name)
+    if not os.path.isdir(pdir) or os.path.dirname(os.path.abspath(pdir)) != os.path.abspath(PROJECTS):
+        raise KeyError(name)
+    return project_cwd(name), pdir
+
+
+def project_detail(name):
+    cwd, pdir = project_home(name)
     usage = (USAGE["by_project"].get(name) if pdir else None) or {"total": None, "agent": {}, "model": {}, "session": {}}
     sessions = [session_entry(path, m, usage["session"]) for m, path in main_transcripts(pdir)[:10]] if pdir else []
     label = os.path.basename(cwd.rstrip("\\/"))
@@ -528,7 +540,7 @@ def project_detail(name):
             sessions.append(session_entry(path, os.path.getmtime(path), USAGE["by_project"].get(home, {}).get("session", {}),
                                           elsewhere=project_cwd(home)))
     sessions.sort(key=lambda s: s["last_active"], reverse=True)
-    plans = [parse_plan(p) for p in plan_files(label)[:10]]
+    plans = [parse_plan(p) for p in plan_files(label)[:DETAIL_PLANS]]
     runs = [r for r in all_runs() if norm(r.get("project_path")) == norm(cwd)]
     queue = [q for q in queue_state() if norm(q["project_path"]) == norm(cwd)]
     ddir = design_dir(cwd)
@@ -553,6 +565,39 @@ def session_detail(name, sid):
         agents.append(info)
     agents.sort(key=lambda a: a.get("started") or "", reverse=True)
     return {"events": main_events(path), "agents": agents, "agents_total": len(files)}
+
+
+# ---------------------------------------------------------------- plan board (kanban)
+
+BAD_PLAN_NAME = re.compile(r"[\\/]|\.\.")  # a plan is asked for by its bare file name only
+
+
+def checked_plan(path):
+    """`path` when it is a file directly in a project's folder under PLANS; KeyError otherwise (or when it is None)."""
+    if path is None or norm(os.path.dirname(os.path.dirname(os.path.abspath(path)))) != norm(PLANS):
+        raise KeyError("plan")
+    return path
+
+
+def pick_plan(files, plan=None):
+    """The file of `files` (plan_files order) whose name is `plan`, else the newest when plan is empty; KeyError when
+    there is none or the name has "/", "\\" or ".." in it."""
+    if plan:
+        if BAD_PLAN_NAME.search(plan):
+            raise KeyError("plan")
+        return checked_plan(next((f for f in files if os.path.basename(f) == plan), None))
+    return checked_plan(files[0] if files else None)
+
+
+def read_board(path, hide_text=False):
+    with open(path, encoding="utf-8", errors="replace") as f:
+        return board.build_board(f.read(), hide_text=hide_text)
+
+
+def plan_board(name, plan=None):
+    """GET /api/board: the kanban (board.build_board) of one plan of a project, the newest unless `plan` names another."""
+    cwd, _ = project_home(name)
+    return read_board(pick_plan(plan_files(os.path.basename(cwd.rstrip("\\/"))), plan))
 
 
 # ---------------------------------------------------------------- live activity (visualizer)
@@ -786,7 +831,7 @@ def all_runs():
         if meta.get("status") in RUNNING and meta["id"] not in PROCS:
             meta["status"] = "interrupted"  # dashboard restarted while it ran
         out.append(meta)
-    return sorted(out, key=lambda m: m.get("created", ""), reverse=True)
+    return sorted(out, key=lambda m: str(m.get("created") or ""), reverse=True)  # a null "created" sorts as the oldest
 
 
 def image_ext(data):
@@ -888,6 +933,8 @@ def build_cmd(meta, prompt, resume=None):
         cmd += ["--model", planner["model"]]
     if planner.get("effort") and planner.get("model") != "haiku":
         cmd += ["--effort", planner["effort"]]
+    if meta.get("budget_usd") is not None:  # ticket runs (and any run started with a budget)
+        cmd += ["--max-budget-usd", str(run_budget(meta, resume))]
     # Folders outside the project the run (and its agents) may read: attached images, the project's design.
     extra = [d for d in (os.path.join(run_dir(meta["id"]), "attachments"), design_dir(meta.get("project_path")))
              if d and os.path.isdir(d)]
@@ -1078,6 +1125,7 @@ def start_run(body):
     home = norm(os.path.expanduser("~"))
     if not task or not os.path.isdir(path) or not norm(path).startswith(home):
         raise ValueError("pick a project folder inside your user folder and describe the task")
+    budget, source = run_budget_value(body.get("budget_usd")), run_source(body.get("source"))
     mode = "full" if body.get("mode") == "full" else "plan"
     pm = body.get("permission_mode") if body.get("permission_mode") in ("auto", "acceptEdits", "default") else "auto"
     commit_steps = body["commit_steps"] if isinstance(body.get("commit_steps"), bool) else settings()["commit_steps"]
@@ -1093,6 +1141,10 @@ def start_run(body):
             "planner": planner, "created": iso(time.time()), "status": "planning" if mode == "plan" else "executing",
             "phase": "plan" if mode == "plan" else "execute", "messages": [],
             "attachments": [os.path.basename(p) for p in paths]}
+    if budget is not None:
+        meta["budget_usd"] = budget
+    if source:
+        meta["source"] = source
     if not commit_steps:
         meta["git"] = {"enabled": False, "reason": "turned off for this task"}
     elif blocker := queue_blocker(norm(meta["project_path"]), all_runs()):  # don't switch the tree under another run
@@ -1108,10 +1160,64 @@ def start_run(body):
     prompt = (PLAN_PROMPT if mode == "plan" else FULL_PROMPT).format(task=task, commit=commit_rule(meta))
     try:
         launch(meta, with_images(prompt, paths))
-    except Exception:
+    except Exception as exc:
         undo_branch(meta)
+        if meta["id"] not in PROCS:  # never launched: the saved record must not read as a run that went on
+            meta.update(status="failed", finished=iso(time.time()),
+                        ended_reason=f"Could not start: {(str(exc) or type(exc).__name__)[:200]}")
+            try:
+                save_meta(meta)
+            except OSError:
+                log.exception("run %s could not start, and its record could not be marked failed", meta["id"])
         raise
     return meta
+
+
+RUN_BUDGET_RANGE = (0.5, 50.0)
+TICKET_KEY = re.compile(r"[A-Z][A-Z0-9_]{0,19}-\d{1,9}")
+
+
+def run_budget_value(value):
+    """A start body's "budget_usd": None (no budget) or a number from 0.5 to 50 as a float; ValueError otherwise."""
+    if value is None:
+        return None
+    low, high = RUN_BUDGET_RANGE
+    if (isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value)
+            or not low <= value <= high):
+        raise ValueError("budget_usd must be between 0.5 and 50")
+    return float(value)
+
+
+def run_source(value):
+    """A start body's "source": None, or the Jira ticket a run works on, {"kind": "jira", "key", "url"}, with the url on
+    the configured site. Only for linking back from the dashboard; it changes nothing about the run."""
+    if value is None:
+        return None
+    if (not isinstance(value, dict) or value.get("kind") != "jira" or not isinstance(value.get("key"), str)
+            or not TICKET_KEY.fullmatch(value["key"]) or not isinstance(value.get("url"), str)):
+        raise ValueError('source must be {"kind": "jira", "key": <ticket key>, "url": <ticket link>}')
+    site = tickets_config()["site"]
+    if not site or not value["url"].startswith(site + "/"):
+        raise ValueError("source.url must be a link on the configured Jira site")
+    return {"kind": "jira", "key": value["key"], "url": value["url"]}
+
+
+class BudgetUsedUp(ValueError):
+    """A run's budget_usd is spent, so it can't be resumed or messaged; budget and spent are in US$."""
+
+    def __init__(self, budget, spent):
+        super().__init__("The budget for this run is used up")
+        self.budget, self.spent = budget, spent
+
+
+def run_budget(meta, resume=None):
+    """--max-budget-usd of a run started with budget_usd: always the whole budget, as team_budget does (on a resume the
+    CLI's check already counts the session's earlier spend); a used-up budget is refused with BudgetUsedUp."""
+    budget = float(meta["budget_usd"])
+    spent = float(meta.get("cost_total") or 0)
+    if resume and spent >= budget:
+        raise BudgetUsedUp(budget, spent)
+    return budget
 
 
 def message_run(body):
@@ -1125,6 +1231,8 @@ def _message_run(body, meta):
         raise ValueError("run not found or still running")
     if not meta.get("session_id"):
         raise ValueError("this run has no session to continue")
+    if meta.get("budget_usd") is not None:
+        run_budget(meta, resume=True)  # refuses before anything is saved
     text = (body.get("text") or "").strip()
     decoded = decode_images(body.get("images"))
     if body.get("kind") == "approve":
@@ -1192,6 +1300,8 @@ def _resume(body, run):
     """Clear the pause; a dashboard run that already stopped is resumed in its session."""
     sid = body.get("session_id") or (run or {}).get("session_id")
     if run and run["id"] not in PROCS and run.get("session_id"):
+        if run.get("budget_usd") is not None:
+            run_budget(run, resume=True)  # a used-up budget is refused before anything changes
         check_branch(run)  # refuses before the pause is cleared
     clear_pause(sid)
     if run:
@@ -1320,13 +1430,18 @@ def save_roles(body):
 def settings():
     cfg = cco.installed_config()
     return {"notifications": bool(cfg.get("notifications", True)), "commit_steps": bool(cfg.get("commit_steps", True)),
-            "queue_max_runs": int(cfg.get("queue_max_runs", 1))}
+            "queue_max_runs": int(cfg.get("queue_max_runs", 1)), "presentation": bool(cfg.get("presentation", False))}
 
 
 def save_settings(body):
+    if body.get("presentation") is True:  # presentation mode needs a showcase.json to mask with; else nothing is saved
+        try:
+            present.Presenter.load(cco.ORCH, HOME)
+        except present.PresentError as exc:
+            raise ValueError(str(exc)) from None
     with _config_lock:
         cfg = cco.installed_config()
-        for key in ("notifications", "commit_steps"):
+        for key in ("notifications", "commit_steps", "presentation"):
             if key in body:
                 if not isinstance(body[key], bool):
                     raise ValueError(f"{key} must be true or false")
@@ -1696,6 +1811,9 @@ def _ts_of(o):
     return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else None
 
 
+TIMELINE_KEYS = ("ts", "clock", "elapsed", "kind", "who", "to", "text")  # every item has these; detail adds more
+
+
 def team_timeline(run_id, db=None, detail=False):
     """The handoffs, queued messages, decisions and result of a team run, oldest first, with time since its first event.
 
@@ -1853,8 +1971,34 @@ def team_rules(workspace):
         p for p in (guard,) if os.path.isfile(p)]
 
 
+def _is_sweep(meta):
+    return ((meta.get("team") or {}).get("job") or "sweep") == "sweep"  # runs from before jobs existed were sweeps
+
+
+def _clock_of(created):
+    """HH:MM, in local time, of a run's "created" stamp (UTC, "...Z"); "" when it can't be read."""
+    try:
+        when = datetime.fromisoformat(str(created).replace("Z", "+00:00"))
+    except ValueError:
+        return ""
+    return (when if when.tzinfo else when.replace(tzinfo=timezone.utc)).astimezone().strftime("%H:%M")
+
+
+def _team_run_rows(meta, cfg):
+    """The deal board's rows for one run, read on a fresh connection: (deals, its actions, its escalations, its call
+    tasks), closed ones too. All empty while the run's demo database does not exist (reading never creates it)."""
+    db = (meta.get("team") or {}).get("db") or team_db(cfg)
+    if not os.path.exists(db):
+        return [], [], [], []
+    with closing(loan_crm.connect(db)) as conn:
+        return (loan_crm.list_deals(conn), loan_crm.list_actions(conn, meta["id"]),
+                [e for e in loan_crm.list_escalations(conn, "") if e.get("run_id") == meta["id"]],
+                [t for t in loan_crm.list_call_tasks(conn, "") if t.get("run_id") == meta["id"]])
+
+
 def team_state(run_id=None):
-    """Everything the Bot team view shows: the run, its actions (plus anything still pending), the timeline and rule files."""
+    """Everything the Bot team view shows: the run, its actions (plus anything still pending), the timeline and rule files,
+    the bots with their status in that run, and the deal board of the latest sweep (board_run)."""
     runs, cfg = team_runs(), team_config()
     if run_id:
         meta = next((m for m in runs if m["id"] == run_id), None)
@@ -1865,12 +2009,17 @@ def team_state(run_id=None):
     team = (meta or {}).get("team") or {}
     db = team.get("db") or team_db(cfg)
     actions, escalations, call_tasks, briefing = [], [], [], None
+    deals, mine, run_escalations, run_calls = [], [], [], []  # the deal board's rows: this run's only, closed ones too
     if os.path.exists(db):  # reading never creates the demo database
         with closing(loan_crm.connect(db)) as conn:
             mine = loan_crm.list_actions(conn, meta["id"]) if meta else []
             pending = loan_crm.list_actions(conn, status="pending")
-            clients = {d["id"]: d["client"] for d in loan_crm.list_deals(conn)}
+            deals = loan_crm.list_deals(conn)
+            clients = {d["id"]: d["client"] for d in deals}
             escalations, call_tasks = loan_crm.list_escalations(conn, "open"), loan_crm.list_call_tasks(conn, "open")
+            if meta:
+                run_escalations = [e for e in loan_crm.list_escalations(conn, "") if e.get("run_id") == meta["id"]]
+                run_calls = [t for t in loan_crm.list_call_tasks(conn, "") if t.get("run_id") == meta["id"]]
             briefing = loan_crm.latest_briefing(conn)
         have = {a["id"] for a in mine}
         actions = sorted(mine + [a for a in pending if a["id"] not in have], key=lambda a: a["id"], reverse=True)
@@ -1888,7 +2037,30 @@ def team_state(run_id=None):
             sched, new_alerts = _fresh_schedule_state(), []
     for alert in new_alerts:
         _toast_alert(alert)
-    return {"demo": True, "run": run, "actions": actions, "timeline": team_timeline(meta["id"]) if meta else [],
+    # One parse for both: the board reads the bots' whole reports ("full"; the shown text is clipped to 300 characters),
+    # the page gets the items exactly as team_timeline(run_id) makes them.
+    timeline = team_timeline(meta["id"], detail=True) if meta else []
+    # The deal board follows the latest sweep (or the sweep ?run= names), not the run shown: a briefing has no deals.
+    board_meta = meta if run_id and meta and _is_sweep(meta) else next((m for m in runs if _is_sweep(m)), None)
+    if board_meta is None:  # never a sweep: every deal is "Not checked yet"
+        board_deals, board_rows, board_timeline = deals, ([], [], []), []
+    elif board_meta is meta:
+        board_deals, board_rows, board_timeline = deals, (mine, run_escalations, run_calls), timeline
+    else:
+        board_deals, *board_rows = _team_run_rows(board_meta, cfg)
+        board_timeline = team_timeline(board_meta["id"], detail=True)
+    deal_cards = deal_board.build(board_deals, *board_rows, board_timeline,
+                                  run_started=board_meta.get("created") if board_meta else None)
+    board_run = ({"id": board_meta["id"], "job": "sweep", "created": board_meta.get("created") or "",
+                  "clock": _clock_of(board_meta.get("created"))} if board_meta else None)
+    bot_list = bots.build(bots.read_agents(cfg["workspace"]), team.get("head_model") or cfg["head_model"],
+                          [t[len(bots.LOAN_PREFIX):] for t in TEAM_ALLOWED if t.startswith(bots.LOAN_PREFIX)],
+                          {"id": meta["id"], "job": team.get("job") or "sweep", "running": meta.get("status") in RUNNING}
+                          if meta else None, timeline, deal_cards if board_meta is meta else None,
+                          actions=mine, escalations=run_escalations, briefing=briefing)
+    return {"demo": True, "run": run, "actions": actions,
+            "timeline": [{k: v for k, v in item.items() if k in TIMELINE_KEYS} for item in timeline], "board": deal_cards,
+            "board_run": board_run, "bots": bot_list,
             "rules": team_rules(cfg["workspace"]), "outbox": str(loan_crm.outbox_dir(db)), "approver": cfg["approver_name"],
             "schedules": team_schedules_view(cfg, sched, {m["id"]: m for m in runs}, now),
             "alerts": [a for a in reversed(sched["alerts"]) if not a["acked"]],
@@ -2494,6 +2666,1344 @@ def team_alerts_ack(body):
     return {"alerts": [a for a in reversed(state["alerts"]) if not a["acked"]]}
 
 
+# ---------------------------------------------------------------- tickets 24/7 (Jira tickets drive runs)
+# The watcher (tickets_loop, started by serve()) polls one Jira project and runs each ticket labelled cfg["label"] as a
+# normal full run in the agent copy: a detached git worktree of the target repo, so the user's own checkout is never
+# touched. ticket_watch decides; this section reads run records, calls Jira and git, and carries the actions out.
+# Ticket text only fills the task's framed block: the repo, branch, mode, permissions and budget come from config.
+# The Jira token is read per use (jira_client.read_token) and never stored, logged or returned.
+
+TICKETS_TRANSITIONS = {"start": "In Progress", "review": "In Review", "blocked": ""}
+TICKETS_DEFAULTS = {"enabled": False, "source": "jira", "site": "", "api_base": "", "email": "", "project_key": "",
+                    "label": "agent", "allowed_reporters": [], "target_path": "", "worktree_path": "", "base_branch": "",
+                    "mode": "full", "permission_mode": "auto", "planner_model": "", "planner_effort": "",
+                    "commit_steps": True, "transitions": dict(TICKETS_TRANSITIONS), "poll_seconds": 60,
+                    "max_parallel": 1, "max_tickets_per_day": 6, "daily_budget_usd": 10.0, "run_budget_usd": 3.0,
+                    "notify": True, "setup_command": ""}
+TICKETS_RULES = {  # what each setting must be; errors read "<key> <rule>"
+    "enabled": "must be true or false", "commit_steps": "must be true or false", "notify": "must be true or false",
+    "source": 'must be "jira"',
+    "site": "must be your Jira address, like https://example.atlassian.net",
+    "api_base": "must be empty or https://api.atlassian.com/ex/jira/<cloud id>",
+    "email": "must be the e-mail address of your Atlassian account",
+    "project_key": "must be a Jira project key such as LANE (capital letters, digits and _)",
+    "label": "must be 1-64 letters, digits, '_', '.', ':' or '-' (no spaces)",
+    "allowed_reporters": "must be a list of up to 50 Jira account ids (letters, digits, ':', '_' and '-')",
+    "target_path": "must be an existing folder inside your user folder",
+    "worktree_path": "must be empty or a folder inside your user folder",
+    "base_branch": "must be empty or a branch name such as main",
+    "mode": 'must be "full"',
+    "permission_mode": "must be auto, acceptEdits or default",
+    "planner_model": f"must be empty, one of {', '.join(cco.MODELS)} or a full model id",
+    "planner_effort": f"must be empty or one of {', '.join(cco.EFFORTS)}",
+    "transitions": "must be an object with start, review and blocked status names (60 characters at most each)",
+    "poll_seconds": "must be a whole number from 30 to 3600",
+    "max_parallel": "is fixed at 1: the agent copy runs one ticket at a time",
+    "max_tickets_per_day": "must be a whole number from 1 to 50",
+    "daily_budget_usd": "must be a number above 0",
+    "run_budget_usd": "must be a number from 0.5 to 50",
+    "setup_command": ('must be empty or a plain command such as "npm ci": letters, digits and - _ . / \\ : = @ + , only, '
+                      "no quotes or shell symbols, 300 characters at most"),
+}
+TICKETS_NUMBERS = {"poll_seconds": (30, 3600, True), "max_tickets_per_day": (1, 50, True),
+                   "daily_budget_usd": (0, math.inf, False), "run_budget_usd": (0.5, 50, False)}
+TICKETS_PERMISSIONS = ("auto", "acceptEdits", "default")
+PROJECT_KEY = re.compile(r"[A-Z][A-Z0-9_]{0,19}")
+TICKET_LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}")  # never a quote: the label goes into the JQL
+TICKET_EMAIL = re.compile(r"[^@\s\"'<>,;]+@[^@\s\"'<>,;]+\.[^@\s\"'<>,;]+")
+ACCOUNT_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9:_-]{0,127}")
+BRANCH_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,99}")
+SETUP_WORD = re.compile(r"[A-Za-z0-9_@=:+,./\\-]+")  # no quotes, %, !, ^, &, |, <, >: nothing cmd.exe would act on
+CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]")
+SETUP_TIMEOUT = 20 * 60
+TICKETS_MAX_PAUSE = 30  # the loop wakes at least this often (seconds), and at once for "Check now"
+TICKETS_MAX_WAIT = 3600  # a Jira Retry-After longer than this is cut to it
+TICKETS_EVENTS_SHOWN, TICKETS_ACKED_SHOWN = 100, 10
+_tickets_lock = threading.Lock()  # one watcher pass at a time; the routes that change the state file take it too
+_tickets_wake = threading.Event()  # set by "Check now", the toggle and a settings save: the loop checks at once
+
+
+class Conflict(Exception):
+    """A request that is valid but refused in the current state: HTTP 409 with the message."""
+
+
+def _fresh_tickets_rt():
+    """The watcher's in-memory side: what the last pass found, when the next one is due, the lock and the alerts already
+    raised this session (state, reason and next_poll are shown by GET /api/tickets). start_failed: why the last new run
+    could not start; no other starts until "Check now" (a settings save or the toggle too) or a restart."""
+    return {"state": "", "reason": "", "next_poll": None, "check": False, "lock": None, "watching_since": None,
+            "alert_tags": set(), "self_id": {}, "start_failed": ""}
+
+
+TICKETS_RT = _fresh_tickets_rt()
+
+
+def _tickets_defaults():
+    return dict(TICKETS_DEFAULTS, allowed_reporters=[], transitions=dict(TICKETS_TRANSITIONS))
+
+
+def _inside(path, folder):
+    """True when `path` is `folder` or anything below it."""
+    p, f = norm(os.path.abspath(path)), norm(os.path.abspath(folder)).rstrip("\\/")
+    return p == f or p.startswith(f + os.sep)
+
+
+def _in_user_folder(path):
+    home = os.path.expanduser("~")
+    return _inside(path, home) and norm(os.path.abspath(path)) != norm(home).rstrip("\\/")
+
+
+def _ticket_number(value, low, high, whole):
+    """value as a number in [low, high] (a whole one when `whole`), also from a form's numeric text; None otherwise."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, str):
+        try:
+            value = float(value.strip())
+        except ValueError:
+            return None
+    if not isinstance(value, (int, float)) or not math.isfinite(value) or not low <= value <= high:
+        return None
+    if whole:
+        return int(value) if value == int(value) else None
+    return float(value)
+
+
+def _ticket_value(key, value, cfg):
+    """One tickets setting checked and tidied; ValueError("<key> <rule>") when it is not valid. cfg: the settings it
+    goes into (transitions are merged over cfg's)."""
+    def fail():
+        raise ValueError(f"{key} {TICKETS_RULES[key]}")
+    if key in ("enabled", "commit_steps", "notify"):
+        if not isinstance(value, bool):
+            fail()
+        return value
+    if key in TICKETS_NUMBERS:
+        low, high, whole = TICKETS_NUMBERS[key]
+        n = _ticket_number(value, low, high, whole)
+        if n is None or (key == "daily_budget_usd" and n <= 0):
+            fail()
+        return n
+    if key == "max_parallel":
+        if _ticket_number(value, 1, 1, True) is None:
+            fail()
+        return 1
+    if key == "transitions":
+        if not isinstance(value, dict):
+            fail()
+        out = dict(cfg.get("transitions") or TICKETS_TRANSITIONS)
+        for name in TICKETS_TRANSITIONS:
+            if name in value:
+                v = value[name]
+                if not isinstance(v, str) or len(v.strip()) > 60 or CONTROL_CHARS.search(v):
+                    fail()
+                out[name] = v.strip()
+        return out
+    if key == "allowed_reporters":
+        items = re.split(r"[\s,]+", value.strip()) if isinstance(value, str) else value  # the form sends a comma list
+        if not isinstance(items, list):
+            fail()
+        out = []
+        for item in items:
+            if not isinstance(item, str) or (item.strip() and not ACCOUNT_ID.fullmatch(item.strip())):
+                fail()
+            if item.strip() and item.strip() not in out:
+                out.append(item.strip())
+        if len(out) > 50:
+            fail()
+        return out
+    if not isinstance(value, str):
+        fail()
+    text = value.strip()
+    if key in ("site", "api_base"):
+        clean = (jira_client.normalize_site if key == "site" else jira_client.normalize_api_base)(text) if text else ""
+        if clean is None:
+            fail()
+        return clean
+    if key in ("target_path", "worktree_path"):
+        if not text:
+            return ""
+        path = os.path.abspath(os.path.expanduser(text))
+        if (not _in_user_folder(path) or (key == "target_path" and not os.path.isdir(path))
+                or (key == "worktree_path" and os.path.isfile(path))):
+            fail()
+        return path
+    checks = {"source": lambda t: t == "jira",
+              "email": lambda t: not t or (len(t) <= 254 and TICKET_EMAIL.fullmatch(t)),
+              "project_key": lambda t: not t or PROJECT_KEY.fullmatch(t),
+              "label": lambda t: TICKET_LABEL.fullmatch(t),
+              "base_branch": lambda t: not t or (BRANCH_NAME.fullmatch(t) and t != "HEAD" and ".." not in t
+                                                 and "//" not in t and not t.endswith(("/", ".", ".lock"))),
+              "mode": lambda t: t == "full",
+              "permission_mode": lambda t: t in TICKETS_PERMISSIONS,
+              "planner_model": lambda t: not t or t in cco.MODELS or cco.MODEL_ID.fullmatch(t),
+              "planner_effort": lambda t: not t or t in cco.EFFORTS,
+              "setup_command": lambda t: not t or (len(t) <= 300 and len(t.split()) <= 20
+                                                   and all(SETUP_WORD.fullmatch(w) for w in t.split()))}
+    if not checks[key](text):
+        fail()
+    return " ".join(text.split()) if key == "setup_command" else text
+
+
+def _ticket_cross(cfg):
+    """A problem between settings, else None: the agent copy must not sit inside the target repo (it would show up as
+    untracked files in the user's own checkout) nor hold it."""
+    wt, target = cfg["worktree_path"], cfg["target_path"]
+    if wt and target and (_inside(wt, target) or _inside(target, wt)):
+        return "worktree_path must be a folder outside the target project (and not one that holds it)"
+    return None
+
+
+def tickets_config():
+    """The "tickets" block of config.json over TICKETS_DEFAULTS; an invalid value keeps the default (logged once)."""
+    block = cco.installed_config().get("tickets")
+    block = block if isinstance(block, dict) else {}
+    cfg = _tickets_defaults()
+    for key in TICKETS_DEFAULTS:
+        if key not in block:
+            continue
+        try:
+            cfg[key] = _ticket_value(key, block[key], cfg)
+        except ValueError as exc:
+            _warn_once(f"tickets.{key} in config.json is not valid ({exc}); using the default")
+    problem = _ticket_cross(cfg)
+    if problem:
+        _warn_once(f"tickets.worktree_path in config.json is not valid ({problem}); using the default")
+        cfg["worktree_path"] = ""
+    return cfg
+
+
+def tickets_worktree(cfg):
+    """The agent copy's folder: worktree_path, else <ORCH>/worktrees/<target folder name>-agent ("" with no target)."""
+    if cfg["worktree_path"]:
+        return cfg["worktree_path"]
+    if not cfg["target_path"]:
+        return ""
+    return os.path.join(cco.ORCH, "worktrees", os.path.basename(os.path.normpath(cfg["target_path"])) + "-agent")
+
+
+def tickets_state_path():
+    return os.path.join(cco.ORCH, "tickets_state.json")
+
+
+def tickets_lock_path():
+    return os.path.join(cco.ORCH, "tickets.lock")
+
+
+def tickets_missing(cfg, token):
+    """The settings the watcher still needs, by name."""
+    missing = [name for name in ("site", "email") if not cfg[name]]
+    if not token:
+        missing.append("token")
+    return missing + [name for name in ("project_key", "target_path") if not cfg[name]]
+
+
+def _tickets_status(state, reason):
+    TICKETS_RT.update(state=state, reason=reason)
+
+
+def _tickets_wait(now, seconds):
+    """Put the next check `seconds` (cut to 0..TICKETS_MAX_WAIT) after now; returns the seconds used."""
+    try:
+        wait = min(max(int(seconds), 0), TICKETS_MAX_WAIT)
+    except (TypeError, ValueError, OverflowError):
+        wait = jira_client.DEFAULT_RETRY_AFTER
+    TICKETS_RT["next_poll"] = now + timedelta(seconds=wait)
+    return wait
+
+
+def _tickets_alert_once(st, now, level, text, tag, toasts, toast=None):
+    """An alert (and a toast) once per tag for the life of this dashboard; _tickets_clear_tags re-arms a tag."""
+    if tag in TICKETS_RT["alert_tags"]:
+        return
+    TICKETS_RT["alert_tags"].add(tag)
+    ticket_watch.add_alert(st, now, level, text)
+    if toast:
+        toasts.append(toast)
+
+
+def _tickets_clear_tags(prefix):
+    TICKETS_RT["alert_tags"] = {t for t in TICKETS_RT["alert_tags"] if not t.startswith(prefix)}
+
+
+def _ticket_toast(title, body):
+    try:
+        notify.toast(title, body, f"http://127.0.0.1:{PORT}/#tickets")
+    except Exception:
+        pass
+
+
+def _stderr_tail(run_id, start):
+    """The last 4000 characters of the stderr this run's latest launch wrote (from meta["stderr_from"])."""
+    try:
+        path = os.path.join(run_dir(run_id), "stderr.log")
+        size = os.path.getsize(path)
+        with open(path, "rb") as f:
+            f.seek(max(start if isinstance(start, int) and not isinstance(start, bool) else 0, size - 16000, 0))
+            return f.read().decode("utf-8", "replace")[-4000:]
+    except (OSError, KeyError):
+        return ""
+
+
+def _ticket_run_meta(run_id, tail=False):
+    """A ticket run's record as the dashboard sees it (a running status with no live process reads "interrupted"),
+    with "stderr_tail" added when `tail` (for ticket_watch; never written back). None when it can't be read."""
+    try:
+        meta = load_meta(run_id)
+    except (KeyError, ValueError, OSError):
+        return None
+    if not isinstance(meta, dict):
+        return None
+    if meta.get("status") in RUNNING and meta.get("id") not in PROCS:
+        meta["status"] = "interrupted"
+    if tail:
+        meta["stderr_tail"] = _stderr_tail(run_id, meta.get("stderr_from") or 0)
+    return meta
+
+
+def _plan_summary_of(path):
+    with open(path, encoding="utf-8", errors="replace") as f:
+        text = f.read()
+    return ticket_watch.plan_summary(board.build_board(text), text)
+
+
+def _plan_listing(label, listing=None):
+    """[(plan file, mtime)] of a project folder's plans, newest first; `listing` (a dict) keeps it for one view."""
+    if listing is not None and label in listing:
+        return listing[label]
+    out = []
+    try:
+        files = plan_files(label)
+    except OSError:
+        files = []
+    for path in files:
+        try:
+            out.append((path, os.path.getmtime(path)))
+        except OSError:
+            continue
+    if listing is not None:
+        listing[label] = out
+    return out
+
+
+def _ticket_plan(meta, listing=None):
+    """(plan_summary, plan file) of a ticket run: the newest plan of its project folder's name that was written while
+    the run went on (from its start to 2 minutes after it last finished, so a later ticket's plan doesn't count);
+    (None, None) when there is none. listing: a dict shared by the rows of one view, so the folder is listed once."""
+    folder = meta.get("project_path") if isinstance(meta, dict) else None
+    started = ticket_watch.parse_time(meta.get("created")) if isinstance(folder, str) and folder else None
+    if not started:
+        return None, None
+    ended = ticket_watch.parse_time(meta.get("finished")) if meta.get("status") not in RUNNING else None
+    for path, mtime in _plan_listing(os.path.basename(os.path.normpath(folder)), listing):
+        if mtime < started.timestamp() - 5:
+            break  # newest first: the rest are older still
+        if ended and mtime > ended.timestamp() + 120:
+            continue
+        try:
+            return cached(("ticket-plan", path), mtime, lambda: _plan_summary_of(path)), path
+        except OSError:
+            continue
+    return None, None
+
+
+_ticket_projects = {}  # norm(folder) -> (looked up at, dashboard project name or None)
+
+
+def _ticket_project_name(folder):
+    """The dashboard project (a transcript folder under PROJECTS) whose sessions ran in `folder`, for /api/board; None
+    until Claude Code has made one. A name found is kept; a miss is looked up again after a minute."""
+    if not isinstance(folder, str) or not folder:
+        return None
+    want = norm(folder)
+    hit = _ticket_projects.get(want)
+    if hit and (hit[1] or time.time() - hit[0] < 60):
+        return hit[1]
+    guess = re.sub(r"[^A-Za-z0-9]", "-", os.path.abspath(folder))  # how Claude Code names a project's folder
+    tail = re.sub(r"[^A-Za-z0-9]", "-", os.path.basename(os.path.normpath(folder))).lower()
+    try:
+        names = [guess] + sorted(e.name for e in os.scandir(PROJECTS)
+                                 if e.is_dir() and e.name != guess and e.name.lower().endswith(tail))
+    except OSError:
+        names = [guess]
+    found = None
+    for name in names:
+        d = os.path.join(PROJECTS, name)
+        try:
+            cwd = next((c for _, p in main_transcripts(d)[:3] for c in (first_field(p, "cwd"),) if c), None)
+        except OSError:
+            continue
+        if cwd and norm(cwd) == want:
+            found = name
+            break
+    _ticket_projects[want] = (time.time(), found)
+    return found
+
+
+def tickets_spend_today(now, runs):
+    """US$ of ticket runs (meta source.kind "jira") started on now's local date: the daily cap's count. A run no longer
+    going with no cost recorded is read from its events, as the bot team's daily cap does, and counts its whole
+    budget_usd when they show none either, if it has a session (it reached claude and may have spent it unrecorded; a
+    hard cap counts the worst case); a run with no session never reached the API and counts nothing. A run still going
+    counts what it has spent so far: it holds the agent copy's one slot, so no ticket starts meanwhile."""
+    total = 0.0
+    for m in runs:
+        if not isinstance(m.get("source"), dict) or m["source"].get("kind") != "jira":
+            continue
+        started = ticket_watch.parse_time(m.get("created"))
+        if not started or started.astimezone(now.tzinfo).date() != now.date():
+            continue
+        cost = _number(m.get("cost_total")) or 0
+        if cost <= 0 and m.get("status") not in RUNNING:
+            cost = _events_cost(m.get("id")) or (_number(m.get("budget_usd")) if m.get("session_id") else 0) or 0
+        total += max(cost, 0)
+    return round(total, 4)
+
+
+SLOT_STATUSES = RUNNING + ("paused", "awaiting-approval", "interrupted")  # a run that is going or can still go on
+TICKETS_ADOPT_DAYS = 7  # an untracked ticket run older than this is never adopted
+TICKETS_RELEASED_KEPT = 200  # run ids of released tickets kept in the state file, so they are never adopted
+
+
+def _ever_started(m):
+    """A run that reached claude: it has a session id, or its process is live (the id comes with the first event). A
+    record without either never launched, so it can't go on and holds nothing."""
+    return bool(m.get("session_id")) or m.get("id") in PROCS
+
+
+def _slot_holders(st, runs, worktree):
+    """(tickets in working or waiting-limit, other runs in the agent copy that are going or can still go on there)."""
+    active = [t for t in st["tickets"].values() if t.get("state") in ticket_watch.ACTIVE]
+    counted = {r for t in active for r in t.get("run_ids") or []}
+    here = norm(worktree)
+    others = [m for m in runs if m.get("id") not in counted and norm(m.get("project_path")) == here
+              and m.get("status") in SLOT_STATUSES and _ever_started(m)]
+    return active, others
+
+
+def tickets_active(st, runs, worktree):
+    """How many jobs hold the agent copy, which is one slot: tickets in working or waiting-limit, plus any other run in
+    the agent copy that is still going or can still go on there (a blocked ticket's run a person continued by hand, or
+    one a restart interrupted). A failed run, or one that never launched, doesn't hold it."""
+    active, others = _slot_holders(st, runs, worktree)
+    return len(active) + len(others)
+
+
+def _holder_reason(st, m):
+    """The watcher's reason when a run that waits for a person holds the agent copy: which run, of which ticket, and
+    what frees it (Mark stopped sets "stopped", which holds nothing)."""
+    src = m.get("source") if isinstance(m.get("source"), dict) else {}
+    key = src.get("key") if src.get("kind") == "jira" else None
+    key = key or next((k for k, t in st["tickets"].items() if m.get("id") in (t.get("run_ids") or [])), None)
+    act = "approve its plan" if m.get("status") == "awaiting-approval" else "Continue"
+    return f"Run {m.get('id')}{f' of {key}' if key else ''} holds the agent copy: open it and {act}, or Mark stopped"
+
+
+def _tickets_adopt(st, cfg, now, worktree, client, toasts, path):
+    """Track the ticket runs the state file doesn't know: a run started for a ticket (meta source.kind "jira") in the
+    agent copy that can still go on, when the dashboard stopped after starting it but before the state file recorded
+    it. Each becomes a working ticket with that run (picked when the run started), saved, then moved and commented as a
+    pickup is. Never a ticket already tracked, a released ticket's run (watcher.released_runs), a run older than
+    TICKETS_ADOPT_DAYS or one that never launched (_ever_started)."""
+    here = norm(worktree)
+    tracked = {r for t in st["tickets"].values() for r in t.get("run_ids") or []}
+    released = set(st["watcher"].get("released_runs") or [])
+    for m in all_runs():  # newest first: of two runs for one ticket, the newer one is adopted
+        src = m.get("source")
+        key = src.get("key") if isinstance(src, dict) and src.get("kind") == "jira" else None
+        if (not isinstance(key, str) or not TICKET_KEY.fullmatch(key) or key in st["tickets"]
+                or not isinstance(m.get("id"), str) or m["id"] in tracked or m["id"] in released
+                or norm(m.get("project_path")) != here or m.get("status") not in SLOT_STATUSES
+                or not _ever_started(m)):
+            continue
+        started = ticket_watch.parse_time(m.get("created"))
+        if started is None or now - started > timedelta(days=TICKETS_ADOPT_DAYS):
+            continue
+        first, prefix = str(m.get("task") or "").split("\n", 1)[0], f"Jira ticket {key}: "  # task_text's first line
+        g = m.get("git") or {}
+        t, actions = ticket_watch.start_actions({"key": key, "fields": {"summary": first[len(prefix):]
+                                                                        if first.startswith(prefix) else ""}},
+                                                m["id"], g.get("branch") or "" if g.get("enabled") else "", now, cfg)
+        t["picked_at"] = ticket_watch.iso(started)
+        actions = [a for a in actions if a[0] != "event"] + [
+            ("event", "picked", f"Adopted run {m['id']} after a restart: it started before the state file recorded it.")]
+        st["tickets"][key] = t
+        try:  # recorded before any Jira call, as a pickup is
+            ticket_watch.save_state(path, st)
+        except OSError:
+            log.exception("ticket watcher: run %s of %s was adopted, but the state file could not be saved", m["id"], key)
+        _ticket_actions(st, now, key, actions, client, toasts, cfg)
+
+
+def _setup_files(worktree):
+    """(log, status file) of the agent copy's setup command, beside the default agent copies."""
+    name = os.path.basename(os.path.normpath(worktree)) or "agent-copy"
+    folder = os.path.join(cco.ORCH, "worktrees")
+    return os.path.join(folder, name + ".setup.log"), os.path.join(folder, name + ".setup.json")
+
+
+def _setup_status(path):
+    try:
+        status = cco.read_json(path, None)
+    except (OSError, ValueError):
+        return {"ok": False, "command": "", "why": "the setup status file could not be read"}
+    return status if isinstance(status, dict) else None
+
+
+def _find_program(name):
+    """The program a setup command names: an absolute path to an existing file, or a bare name found in an absolute
+    PATH folder (with PATHEXT on Windows). Unlike shutil.which on Windows, never the dashboard's current folder, a
+    relative PATH entry or a relative path; None when not found."""
+    if os.path.isabs(name) and (os.name != "nt" or os.path.splitdrive(name)[0]):
+        return name if os.path.isfile(name) else None
+    if os.sep in name or (os.altsep and os.altsep in name) or ":" in name:
+        return None
+    exts = [""]
+    if os.name == "nt":
+        pathext = [e for e in (os.environ.get("PATHEXT") or ".COM;.EXE;.BAT;.CMD").split(os.pathsep) if e.strip()]
+        known = os.path.splitext(name)[1].lower() in {e.strip().lower() for e in pathext}
+        exts = ([""] if known else []) + [e.strip() for e in pathext]
+    for folder in (os.environ.get("PATH") or "").split(os.pathsep):
+        folder = folder.strip().strip('"')
+        if not folder or not os.path.isabs(folder) or (os.name == "nt" and not os.path.splitdrive(folder)[0]):
+            continue
+        for ext in exts:
+            found = os.path.join(folder, name + ext)
+            if os.path.isfile(found) and (os.name == "nt" or os.access(found, os.X_OK)):
+                return found
+    return None
+
+
+def _setup_limit_text(seconds):
+    return f"{seconds // 60} minutes" if seconds >= 120 and seconds % 60 == 0 else f"{seconds} seconds"
+
+
+def _kill_tree(proc):
+    """Stop a setup command that ran too long, with what it started: taskkill /T /F on Windows (an install's child
+    processes would otherwise go on in the agent copy), proc.kill() elsewhere."""
+    if os.name == "nt":
+        root = os.environ.get("SystemRoot") or ""
+        exe = os.path.join(root, "System32", "taskkill.exe") if root else ""
+        if not (os.path.isabs(exe) and os.path.isfile(exe)):
+            exe = _find_program("taskkill.exe")
+        if exe:
+            try:
+                subprocess.run([exe, "/PID", str(proc.pid), "/T", "/F"], stdin=subprocess.DEVNULL,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60, shell=False,
+                               creationflags=subprocess.CREATE_NO_WINDOW)
+            except (OSError, subprocess.SubprocessError):
+                log.warning("ticket watcher: taskkill could not stop the setup command (pid %s)", proc.pid)
+    try:
+        proc.kill()
+    except OSError:
+        pass
+    try:
+        proc.wait(timeout=60)
+    except subprocess.TimeoutExpired:
+        log.warning("ticket watcher: the setup command (pid %s) did not stop", proc.pid)
+
+
+def _log_tail(path, chars=2000):
+    try:
+        with open(path, "rb") as f:
+            f.seek(max(os.path.getsize(path) - chars * 4, 0))
+            return f.read().decode("utf-8", "replace")[-chars:]
+    except OSError:
+        return ""
+
+
+def _run_setup(command, worktree, now):
+    """Run the configured setup command in the agent copy (cwd): split on spaces (no shell, shell=False), the program
+    from _find_program, output to the log, SETUP_TIMEOUT at most (then stopped with its process tree). The watcher reads
+    "setup" meanwhile (never the command), from the moment the log is open: a log that can't be written is a failed
+    setup, never a pass that dies in the "setup" state. Writes and returns the status {command, ok, at, exit_code, tail,
+    why, log}."""
+    log_path, status_path = _setup_files(worktree)
+    words = command.split()
+    exe = _find_program(words[0])
+    env = {k: v for k, v in os.environ.items() if k not in SESSION_ENV and k != jira_client.TOKEN_ENV}
+    flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+    code, why = None, ""
+    try:
+        os.makedirs(os.path.dirname(log_path), exist_ok=True)
+        with open(log_path, "wb") as out:
+            _tickets_status("setup", "setting up the agent copy")
+            out.write(f"{ticket_watch.stamp(now)}  {command}\nin {worktree}\n\n".encode("utf-8"))
+            out.flush()
+            if exe is None:
+                why = f"{words[0]} was not found"
+            else:
+                try:
+                    proc = subprocess.Popen([exe, *words[1:]], cwd=worktree, stdin=subprocess.DEVNULL, stdout=out,
+                                            stderr=subprocess.STDOUT, env=env, shell=False, creationflags=flags)
+                except OSError as exc:
+                    why = exc.strerror or type(exc).__name__
+                else:
+                    try:
+                        code = proc.wait(timeout=SETUP_TIMEOUT)
+                    except subprocess.TimeoutExpired:
+                        _kill_tree(proc)
+                        why = f"it ran longer than {_setup_limit_text(SETUP_TIMEOUT)}"
+            why = why or ("" if code == 0 else f"exit code {code}")
+            if why:
+                out.write(f"\nsetup failed: {why}\n".encode("utf-8"))
+    except OSError as exc:
+        why = why or f"the setup log could not be written ({exc.strerror or type(exc).__name__})"
+    status = {"command": command, "ok": not why, "at": ticket_watch.iso(now), "exit_code": code,
+              "tail": _log_tail(log_path), "why": why, "log": log_path}
+    try:
+        cco.write_json_atomic(status_path, status)
+    except OSError:
+        log.exception("ticket watcher: the setup status could not be saved")
+    return status
+
+
+def _ensure_agent_copy(st, cfg, now, worktree, base, toasts):
+    """(ok, reason): the agent copy exists as a worktree of the target repo. A copy made now drops the stored setup
+    status (it was about the copy that is gone), so the setup command runs in the new one."""
+    res = run_git.ensure_worktree(cfg["target_path"], worktree, base)
+    if not res["ok"]:
+        error = res["error"] or "git worktree add failed"
+        _tickets_alert_once(st, now, "error", f"The ticket watcher can't use its agent copy at {worktree}: {error}. No "
+                            "ticket starts until a person fixes it.", "copy:" + error, toasts,
+                            ("Ticket watcher: agent copy problem", error))
+        return False, f"agent copy: {error}"
+    _tickets_clear_tags("copy:")
+    if res["created"]:
+        ticket_watch.add_event(st, now, "", "created-copy", f"Created the agent copy at {worktree} from {base}.")
+        try:
+            os.remove(_setup_files(worktree)[1])
+        except OSError:
+            pass
+    return True, ""
+
+
+def _agent_copy_setup(st, cfg, now, worktree, forced, toasts):
+    """(ok, reason) of the agent copy's setup command, run only while nothing works in the copy. It runs when no status
+    is stored for it or the stored command differs (a command added or changed), and after a failure only when "Check
+    now" was pressed; a failed setup keeps every pickup off until then."""
+    command = cfg["setup_command"]
+    log_path, status_path = _setup_files(worktree)
+    status = _setup_status(status_path)
+    if command and (status is None or status.get("command") != command or (not status.get("ok") and forced)):
+        status = _run_setup(command, worktree, now)
+        if status["ok"]:
+            ticket_watch.add_event(st, now, "", "created-copy", f"setup ok: {command}")
+        else:
+            ticket_watch.add_event(st, now, "", "error", f"The agent copy's setup command failed ({status['why']}); "
+                                                         f"see {log_path}.")
+            _tickets_alert_once(st, now, "error", f'The agent copy\'s setup command "{command}" failed '
+                                f"({status['why']}). No ticket starts until it works: see {log_path}, fix the cause, "
+                                "then press Check now (or change setup_command).", f"setup:{command}:{status['at']}",
+                                toasts, ("Ticket watcher: agent copy setup failed", status["why"]))
+    elif not command and status is not None:
+        try:
+            os.remove(status_path)  # no setup command any more: adding one later (even the same) runs it
+        except OSError:
+            pass
+        status = None
+    if status and not status.get("ok"):
+        return False, f"agent copy setup failed: see {log_path}"
+    return True, ""
+
+
+def _tickets_self_id(cfg, client):
+    """The token owner's Jira account id (the only allowed reporter when the list is empty), asked once per site+email."""
+    key = (cfg["site"], cfg["email"])
+    if key not in TICKETS_RT["self_id"]:
+        TICKETS_RT["self_id"][key] = client.myself()["accountId"]
+    return TICKETS_RT["self_id"][key]
+
+
+def _ticket_actions(st, now, key, actions, client, toasts, cfg):
+    """Carry out ticket_watch's actions in order. A Jira error is an event plus one alert per ticket, kind and target
+    status. A resume refused because the run's budget is used up blocks the ticket at once (ticket_watch.block: the
+    blocked move, comment, alert and toast) and the actions after it are dropped; any other refused resume is an
+    event. Nothing here stops the pass."""
+    for action in actions:
+        kind = action[0]
+        try:
+            if kind == "resume":
+                why = ""
+                meta = _ticket_run_meta(action[1])
+                if meta is not None and not _ever_started(meta):
+                    why = "the run never started"  # no session to resume: _resume would do nothing
+                else:
+                    try:
+                        resume({"run_id": action[1]})
+                    except BudgetUsedUp as exc:
+                        why = f"run budget used up (US${exc.budget:.2f})"
+                if why:
+                    if key not in st["tickets"]:
+                        raise ValueError(why)
+                    t2, blocked = ticket_watch.block(st["tickets"][key], why, now, cfg)
+                    st["tickets"][key] = t2
+                    _ticket_actions(st, now, key, blocked, client, toasts, cfg)
+                    return  # what followed assumed the run went on
+            elif kind == "transition":
+                moved = client.transition_to(action[1], action[2])
+                ticket_watch.add_event(st, now, action[1], "moved", f"Moved to {moved or action[2]}.")
+            elif kind == "comment":
+                client.comment(action[1], action[2])
+                ticket_watch.add_event(st, now, action[1], "commented",
+                                       "Commented: " + next((p for p in action[2] if p), ""))
+            elif kind == "alert":
+                ticket_watch.add_alert(st, now, action[1], action[2])
+            elif kind == "toast":
+                toasts.append((action[1], action[2]))
+            elif kind == "event":
+                ticket_watch.add_event(st, now, key, action[1], action[2])
+        except jira_client.JiraError as exc:
+            if isinstance(exc, jira_client.RateLimited):
+                _tickets_wait(now, exc.retry_after)
+            if kind == "transition":
+                text, tag = f"Could not move {key} to {action[2]} in Jira: {exc.reason}", f"{key}:{kind}:{action[2]}"
+            else:
+                text, tag = f"Could not comment on {key} in Jira: {exc.reason}", f"{key}:{kind}"
+            ticket_watch.add_event(st, now, key, "error", text)
+            _tickets_alert_once(st, now, "warning", text, tag, toasts)
+        except Exception as exc:  # a refused resume (ValueError) or anything unexpected: logged, the pass goes on
+            if not isinstance(exc, ValueError):
+                log.exception("ticket watcher: %s for %s failed", kind, key)
+            what = f"resume run {action[1]}" if kind == "resume" else kind
+            ticket_watch.add_event(st, now, key, "error", f"Could not {what}: {str(exc) or type(exc).__name__}")
+
+
+def _tickets_work(st, cfg, now, client, toasts, forced, path):
+    """The body of one pass, on a loaded state: setup checks, the agent copy, reconcile, then at most one pickup."""
+    w = st["watcher"]
+    if not cfg["enabled"]:
+        w["started_at"], TICKETS_RT["watching_since"] = None, None
+        return _tickets_status("off", "")
+    if TICKETS_RT["watching_since"] is None or not w.get("started_at"):
+        TICKETS_RT["watching_since"], w["started_at"] = now, ticket_watch.iso(now)
+    token, _ = jira_client.read_token(cco.ORCH)
+    missing = tickets_missing(cfg, token)
+    if missing:
+        return _tickets_status("setup needed", "missing: " + ", ".join(missing))
+    if client is None:
+        try:
+            client = jira_client.JiraClient(cfg["site"], cfg["email"], token, api_base=cfg["api_base"] or None)
+        except ValueError as exc:
+            return _tickets_status("setup needed", str(exc))
+    target = cfg["target_path"]
+    base = cfg["base_branch"] or w.get("base_branch") or ""
+    if not base:
+        base = run_git.current_branch(target) or ""
+        if not base:
+            code, out, _ = run_git.git(target, "rev-parse", "--is-inside-work-tree")
+            if code != 0 or out.strip() != "true":
+                return _tickets_status("setup needed", "target_path is not a git repository")
+            return _tickets_status("setup needed", "set base_branch (the target repo is on a detached HEAD)")
+        w["base_branch"] = base  # the branch the target was on when the watcher first ran; never "HEAD"
+    worktree = tickets_worktree(cfg)
+    _tickets_adopt(st, cfg, now, worktree, client, toasts, path)
+    copy_ok, copy_reason = _ensure_agent_copy(st, cfg, now, worktree, base, toasts)
+    try:
+        limits_hit = plan_limits.over()
+    except Exception:
+        limits_hit = None
+
+    for key in list(st["tickets"]):
+        t = st["tickets"][key]
+        if t.get("state") not in ticket_watch.ACTIVE:
+            continue
+        meta = _ticket_run_meta((t.get("run_ids") or [None])[-1], tail=True)
+        summary = _ticket_plan(meta)[0] if meta and meta.get("status") == "done" else None
+        t2, actions = ticket_watch.reconcile(t, meta, now, limits_hit, cfg, summary=summary)
+        if t2 is not t:
+            st["tickets"][key] = t2
+        _ticket_actions(st, now, key, actions, client, toasts, cfg)
+
+    if not copy_ok:
+        return _tickets_status("error", copy_reason)
+    runs = all_runs()
+    active = tickets_active(st, runs, worktree)
+    repo_ok, dirty = (True, ""), ""
+    if not active:  # never while something works in the copy: the setup waits until it is free
+        setup_ok, setup_reason = _agent_copy_setup(st, cfg, now, worktree, forced, toasts)
+        if not setup_ok:
+            return _tickets_status("error", setup_reason)
+    if not active:  # while a ticket works its files are expected to change
+        clean, detail = run_git.is_clean(worktree)
+        if clean:
+            _tickets_clear_tags("dirty:")
+        elif re.fullmatch(r"\d+ changed files", detail or ""):
+            dirty, repo_ok = detail, (False, f"agent copy has uncommitted changes: {detail}")
+        else:
+            repo_ok = (False, f"agent copy is not usable: {detail or 'git status failed'}")
+    spent = tickets_spend_today(now, runs)
+    ok, reason = ticket_watch.can_start(cfg, st, now, active, spent, limits_hit, repo_ok)
+    if ok and round(spent + cfg["run_budget_usd"], 4) > cfg["daily_budget_usd"]:
+        ok = False  # a hard cap: the next run may spend its whole budget, so that must fit under the cap too
+    if not ok and (not reason or reason.startswith("daily spend cap reached")):
+        reason = (f"daily spend cap reached: today's ticket runs count US${spent:.2f} and the next may use up to "
+                  f"US${cfg['run_budget_usd']:.2f}, over the US${cfg['daily_budget_usd']:.2f} cap")
+    if not ok:
+        if not repo_ok[0] and reason == repo_ok[1]:
+            if dirty:
+                _tickets_alert_once(st, now, "warning", f"The agent copy at {worktree} has uncommitted changes ({dirty}), "
+                                    "so no new ticket starts. A person should commit, move or remove them.",
+                                    "dirty:" + dirty, toasts, ("Agent copy needs a person", reason))
+            return _tickets_status("error", reason)
+        held = [m for m in _slot_holders(st, runs, worktree)[1] if m.get("status") not in RUNNING]
+        if reason.startswith("busy") and held:  # it waits for a person: say which run and what frees the copy
+            reason = _holder_reason(st, held[0])
+            _tickets_alert_once(st, now, "warning", f"{reason}. No new ticket starts until then.",
+                                f"holds:{held[0].get('id')}", toasts)
+            return _tickets_status("waiting", reason)
+        return _tickets_status("watching" if reason.startswith("busy") else "waiting", reason)
+    if forced:
+        TICKETS_RT["start_failed"] = ""
+    if TICKETS_RT["start_failed"]:  # a run could not start: no new one (and no new run record) until a person asks
+        return _tickets_status("error", f"{TICKETS_RT['start_failed']}; press Check now to try again")
+
+    jql = (f'project = {cfg["project_key"]} AND labels = "{cfg["label"]}" AND statusCategory = "To Do" '
+           "ORDER BY created ASC")
+    try:
+        issues = client.search(jql, jira_client.issue_fields(), max_total=50)
+        self_id = _tickets_self_id(cfg, client) if issues and not cfg["allowed_reporters"] else None
+    except jira_client.RateLimited as exc:
+        wait = _tickets_wait(now, exc.retry_after)
+        w["polls_failed"] += 1
+        w["last_error"] = f"Jira asked the watcher to wait {wait} s (rate limit)"
+        return _tickets_status("waiting", f"Jira rate limit: next check in {wait} s")
+    except jira_client.JiraError as exc:
+        w["polls_failed"] += 1
+        w["fail_streak"] += 1
+        w["last_error"] = str(exc.reason)
+        if w["fail_streak"] == 3:
+            ticket_watch.add_alert(st, now, "error", f"Jira checks failed 3 times in a row ({exc.reason}). The watcher "
+                                                     "keeps trying; check the site, e-mail, token and network.")
+            toasts.append(("Ticket watcher: Jira is failing", str(exc.reason)))
+        return _tickets_status("error", f"Jira: {exc.reason}")
+    w.update(last_ok=ticket_watch.iso(now), last_error="", fail_streak=0, polls_ok=w["polls_ok"] + 1)
+    picks = ticket_watch.eligible(issues, st, cfg, self_id)
+    if not picks:
+        return _tickets_status("watching", "no new tickets")
+
+    pick = picks[0]  # at most one new ticket per pass
+    key = pick["key"]
+    reset = run_git.reset_to_base(worktree, base)
+    if not reset["ok"]:
+        text = f"Could not reset the agent copy to {base}: {reset['error']}"
+        ticket_watch.add_event(st, now, key, "error", text)
+        _tickets_alert_once(st, now, "error", text + ". No ticket starts until a person fixes it.",
+                            "reset:" + reset["error"], toasts)
+        return _tickets_status("error", f"agent copy: {reset['error']}")
+    body = {"project_path": worktree, "task": ticket_watch.task_text(pick, cfg["site"], jira_client.adf_text),
+            "mode": cfg["mode"], "permission_mode": cfg["permission_mode"], "commit_steps": cfg["commit_steps"],
+            "budget_usd": cfg["run_budget_usd"], "source": {"kind": "jira", "key": key, "url": client.browse_url(key)}}
+    if cfg["planner_model"]:
+        body.update(planner_model=cfg["planner_model"], planner_effort=cfg["planner_effort"])
+    try:
+        meta = start_run(body)
+    except Exception as exc:  # nothing is tracked and nothing goes to Jira: the ticket stays in To Do
+        text = str(exc) or type(exc).__name__
+        if not isinstance(exc, ValueError):
+            log.exception("ticket watcher: the run for %s could not start", key)
+        ticket_watch.add_event(st, now, key, "error", f"Could not start a run: {text}")
+        _tickets_alert_once(st, now, "error", f"{key} could not start: {text}", f"{key}:start", toasts)
+        TICKETS_RT["start_failed"] = f"{key} could not start: {text}"
+        return _tickets_status("error", TICKETS_RT["start_failed"])
+    g = meta.get("git") or {}
+    t, actions = ticket_watch.start_actions(pick, meta["id"], g.get("branch") or "" if g.get("enabled") else "", now,
+                                            cfg)
+    st["tickets"][key] = t
+    try:  # the run has started: record it before any Jira call, so a failure there can't start it twice
+        ticket_watch.save_state(path, st)
+    except OSError:
+        log.exception("ticket watcher: %s started as run %s, but the state file could not be saved", key, meta["id"])
+    _ticket_actions(st, now, key, actions, client, toasts, cfg)
+    return _tickets_status("watching", f"started {key} as run {meta['id']}")
+
+
+def tickets_tick(now=None, client=None):
+    """One pass of the ticket watcher: tickets_loop calls it when a check is due (tests call it with a fake client).
+    Reconciles every tracked ticket with its run, then starts at most one new ticket. Returns {"state", "reason"}."""
+    now = now if now is not None else datetime.now().astimezone()
+    toasts, cfg = [], None
+    with _tickets_lock:
+        forced, TICKETS_RT["check"] = TICKETS_RT["check"], False
+        cfg = tickets_config()
+        TICKETS_RT["next_poll"] = now + timedelta(seconds=cfg["poll_seconds"])
+        path = tickets_state_path()
+        try:
+            st = ticket_watch.load_state(path)
+        except OSError as exc:
+            _tickets_status("error", f"the ticket state file could not be read ({exc.strerror or type(exc).__name__})")
+            st = None
+        if st is not None:
+            st["watcher"]["last_poll"] = ticket_watch.iso(now)
+            try:
+                _tickets_work(st, cfg, now, client, toasts, forced, path)
+            finally:
+                try:
+                    ticket_watch.save_state(path, st)
+                except OSError as exc:
+                    log.warning("ticket watcher: the state file could not be saved: %s", exc)
+                    _tickets_status("error", "the ticket state file could not be saved")
+    if cfg["notify"]:
+        for title, text in toasts:
+            _ticket_toast(title, text)
+    return {"state": TICKETS_RT["state"], "reason": TICKETS_RT["reason"]}
+
+
+def _tickets_due():
+    nxt = TICKETS_RT["next_poll"]
+    return TICKETS_RT["check"] or nxt is None or datetime.now(timezone.utc) >= nxt
+
+
+def _tickets_pause():
+    try:
+        pause = min(tickets_config()["poll_seconds"], TICKETS_MAX_PAUSE)
+    except Exception:
+        pause = TICKETS_MAX_PAUSE
+    nxt = TICKETS_RT["next_poll"]
+    if nxt is not None:
+        pause = min(pause, max(1.0, (nxt - datetime.now(timezone.utc)).total_seconds()))
+    return pause
+
+
+def tickets_loop(passes=None):
+    """The ticket watcher, started by serve() only (never on import). It runs tickets_tick when a check is due or
+    "Check now" was pressed, and only while this process holds tickets.lock: a second dashboard on the same home shows
+    "no-lock" and takes over if the first exits. passes: stop after that many passes (tests)."""
+    held, n = None, 0
+    try:
+        while passes is None or n < passes:
+            n += 1
+            try:
+                if held is None:
+                    held = acquire_scheduler_lock(tickets_lock_path())
+                    TICKETS_RT["lock"] = "held" if held is not None else "no-lock"
+                if held is not None and _tickets_due():
+                    tickets_tick()
+            except Exception:
+                log.exception("ticket watcher pass failed")
+            if passes is None or n < passes:
+                _tickets_wake.wait(_tickets_pause())
+                _tickets_wake.clear()
+    finally:
+        if held is not None:
+            release_scheduler_lock(held)
+            TICKETS_RT["lock"] = None
+
+
+@contextmanager
+def _tickets_held(timeout=15):
+    """The watcher's lock for a route that changes the state file; a pass that holds it longer is a 400."""
+    if not _tickets_lock.acquire(timeout=timeout):
+        if TICKETS_RT["state"] == "setup":
+            raise ValueError("Setting up the agent copy; try again in a few minutes.")
+        raise ValueError("The ticket watcher is busy with a check; try again in a moment.")
+    try:
+        yield
+    finally:
+        _tickets_lock.release()
+
+
+def _peek_tickets_state():
+    """The state file for a read-only view. A file that isn't valid JSON is not set aside here (the watcher's next pass
+    does that and raises the alert); the view shows a fresh state meanwhile."""
+    try:
+        return ticket_watch.load_state(tickets_state_path(), set_aside=False)
+    except (OSError, ValueError, RecursionError):
+        return ticket_watch.default_state()
+
+
+def _tickets_view_state(cfg, token):
+    if not cfg["enabled"]:
+        return "off", ""
+    if TICKETS_RT["lock"] == "no-lock":
+        return "no-lock", "another dashboard on this PC holds tickets.lock and does the watching"
+    missing = tickets_missing(cfg, token)
+    if missing:
+        return "setup needed", "missing: " + ", ".join(missing)
+    if TICKETS_RT["state"] in ("", "off"):
+        return "watching", "the first check is coming up"
+    return TICKETS_RT["state"], TICKETS_RT["reason"]
+
+
+def _presented_plan(p, meta, plan_path, listing):
+    """(plan_name, plan_file) in presentation mode: the project's presentation id and the plan name /api/board takes
+    there (the file name for an own project, "task-<n>" for a client project or a name that spells a hidden word);
+    (None, None) when the project isn't shown or the plan isn't one of the plans it lists."""
+    label = os.path.basename(os.path.normpath(meta.get("project_path") or ""))
+    shown = p.public(label)
+    if not plan_path or not shown:
+        return None, None
+    files = [f for f, _ in _plan_listing(label, listing)][:DETAIL_PLANS]  # the list presented_board numbers
+    for n, f in enumerate(files, 1):
+        if norm(f) == norm(plan_path):
+            for name in (os.path.basename(f), f"task-{n}"):
+                if p.plan_file(label, name, files) == f:
+                    return shown["id"], name
+    return None, None
+
+
+def _hide_jira_site(view, cfg):
+    """Presentation mode: no Jira address anywhere (a site name is often a person's or a company's): config site and
+    api_base and every ticket url blanked, then any other string holding the site's host hidden and any such key
+    dropped. demo_scrubber still runs after this."""
+    view["config"].update(site="", api_base="", allowed_reporters=[], setup_command="")
+    for row in view["tickets"]:
+        row["url"] = ""
+    host = (urlparse(cfg["site"]).hostname or "").lower() if cfg["site"] else ""
+    if not host:
+        return view
+
+    def walk(o):
+        if isinstance(o, str):
+            return present.HIDDEN if host in o.lower() else o
+        if isinstance(o, dict):
+            return {k: walk(v) for k, v in o.items() if not (isinstance(k, str) and host in k.lower())}
+        if isinstance(o, (list, tuple)):
+            return [walk(v) for v in o]
+        return o
+    return walk(view)
+
+
+def _tickets_presenter():
+    """The Presenter while presentation mode is on (do_POST has already refused when showcase.json can't be read)."""
+    return present.Presenter.load(cco.ORCH, HOME) if presentation_state() else None
+
+
+def tickets_view(now=None, presenter=None):
+    """GET /api/tickets: the settings (never the token: only whether one was found and where), the watcher's heartbeat,
+    today's numbers against the caps, the usage-limit wait, every tracked ticket newest first with its run and plan,
+    the newest events and the alerts. presenter (presentation mode): plans are named the way that mode's /api/board
+    takes them and the Jira site is hidden; the caller's demo_scrubber does the rest."""
+    now = now if now is not None else datetime.now().astimezone()
+    cfg = tickets_config()
+    token, source = jira_client.read_token(cco.ORCH)
+    st = _peek_tickets_state()
+    w = st["watcher"]
+    state, reason = _tickets_view_state(cfg, token)
+    runs = all_runs()
+    by_id = {m.get("id"): m for m in runs}
+    rows, listing = [], {}
+    for t in st["tickets"].values():
+        meta = by_id.get((t.get("run_ids") or [None])[-1])
+        summary, plan_path = _ticket_plan(meta, listing) if meta else (None, None)
+        if presenter is not None:
+            plan_name, plan_file = _presented_plan(presenter, meta, plan_path, listing) if meta else (None, None)
+        else:
+            plan_name = _ticket_project_name(meta.get("project_path")) if plan_path else None
+            plan_file = os.path.basename(plan_path) if plan_path else None
+        row = dict(t, run_status=meta.get("status") if meta else None, plan=summary, plan_name=plan_name,
+                   plan_file=plan_file)
+        live = _number((meta or {}).get("cost_total"))
+        if live is not None and live > (row.get("cost") or 0):
+            row["cost"] = round(float(live), 4)
+        rows.append(row)
+    rows.sort(key=lambda r: r.get("picked_at") or "", reverse=True)
+    try:
+        hit = plan_limits.over()
+    except Exception:
+        hit = None
+    alerts = st["alerts"]
+    nxt = TICKETS_RT["next_poll"]
+    view = {
+        "config": dict(cfg, transitions=dict(cfg["transitions"]), allowed_reporters=list(cfg["allowed_reporters"]),
+                       token_present=bool(token), token_source=source if token else None,
+                       token_file=fold_home(os.path.join(cco.ORCH, "jira_token")) + " (or jira_token.txt)"),
+        "watcher": {"state": state, "reason": reason, "last_poll": w.get("last_poll"), "last_ok": w.get("last_ok"),
+                    "next_poll": ticket_watch.iso(nxt) if cfg["enabled"] and nxt is not None else None,
+                    "started_at": w.get("started_at") if cfg["enabled"] else None, "polls_ok": w.get("polls_ok", 0),
+                    "polls_failed": w.get("polls_failed", 0), "last_error": w.get("last_error") or "",
+                    "base_branch": cfg["base_branch"] or w.get("base_branch") or "", "agent_copy": tickets_worktree(cfg)},
+        "today": {"tickets": ticket_watch.picks_today(st, now), "max_tickets": cfg["max_tickets_per_day"],
+                  "spend": tickets_spend_today(now, runs), "cap": cfg["daily_budget_usd"]},
+        "limits": ({"window": hit[0], "pct": hit[1], "resets_at": iso(hit[2]) if _number(hit[2]) else None}
+                   if hit else None),
+        "tickets": rows,
+        "events": list(reversed(st["events"]))[:TICKETS_EVENTS_SHOWN],
+        "alerts": ([a for a in reversed(alerts) if not a["acked"]]
+                   + [a for a in reversed(alerts) if a["acked"]][:TICKETS_ACKED_SHOWN]),
+    }
+    return _hide_jira_site(view, cfg) if presenter is not None else view
+
+
+def _tickets_save_block(changes):
+    """Merge `changes` into config.json's tickets block (the user's other keys stay as they are)."""
+    with _config_lock:
+        full = cco.installed_config()
+        block = full.get("tickets") if isinstance(full.get("tickets"), dict) else {}
+        full["tickets"] = dict(block, **changes)
+        cco.save_config(full)
+
+
+def tickets_save_settings(body):
+    """POST /api/tickets/settings: any setting but "enabled" (unknown keys are ignored). The first invalid value is a
+    400 and nothing is saved. The target, agent copy and base branch can't change while a ticket is in work."""
+    if not isinstance(body, dict):
+        raise ValueError("send the settings as a JSON object")
+    cur = tickets_config()
+    changes = {key: _ticket_value(key, body[key], cur) for key in TICKETS_DEFAULTS if key != "enabled" and key in body}
+    new = dict(cur, **changes)
+    problem = _ticket_cross(new)
+    if problem:
+        raise ValueError(problem)
+    with _tickets_held():
+        path = tickets_state_path()
+        st = ticket_watch.load_state(path)
+        auto = st["watcher"].get("base_branch") or ""
+        # compared as the watcher uses them: folders normalized, the agent copy and base branch as they take effect,
+        # so sending back the values GET showed (or the default agent copy / detected branch) is no change
+        moved = [k for k, old, now_ in (("target_path", norm(cur["target_path"]), norm(new["target_path"])),
+                                        ("worktree_path", norm(tickets_worktree(cur)), norm(tickets_worktree(new))),
+                                        ("base_branch", cur["base_branch"] or auto, new["base_branch"] or auto))
+                 if k in changes and old != now_]
+        busy = [k for k, t in st["tickets"].items() if t.get("state") in ticket_watch.ACTIVE]
+        if moved and busy:
+            raise ValueError(f"{', '.join(busy)} {'is' if len(busy) == 1 else 'are'} still in work: wait until it is "
+                             f"in review or needs a person before changing {', '.join(moved)}")
+        _tickets_save_block(changes)
+        if "target_path" in moved and auto:
+            st["watcher"]["base_branch"] = ""  # read again from the new target's current branch
+            ticket_watch.save_state(path, st)
+    TICKETS_RT["check"] = True
+    _tickets_wake.set()
+    return tickets_view(presenter=_tickets_presenter())
+
+
+def tickets_toggle(body):
+    """POST /api/tickets/toggle {"enabled": bool}: switch the watcher on or off without a restart. Turning it on with
+    setup missing is a 400 that lists what is missing. Runs already going are not touched."""
+    enabled = body.get("enabled")
+    if not isinstance(enabled, bool):
+        raise ValueError("enabled must be true or false")
+    if enabled:
+        missing = tickets_missing(tickets_config(), jira_client.read_token(cco.ORCH)[0])
+        if missing:
+            raise ValueError("The watcher can't be turned on yet. Missing: " + ", ".join(missing))
+    _tickets_save_block({"enabled": enabled})
+    TICKETS_RT.update(check=True, next_poll=None)
+    _tickets_wake.set()
+    return tickets_view(presenter=_tickets_presenter())  # presentation mode allows this POST: same view as its GET
+
+
+def tickets_check(body=None):
+    """POST /api/tickets/check: the loop checks at once instead of at the next due time."""
+    TICKETS_RT["check"] = True
+    _tickets_wake.set()
+    return {"queued": True}
+
+
+def tickets_test(body=None, client=None):
+    """POST /api/tickets/test with the saved settings: who the token belongs to, whether the project answers, how many
+    of its tickets are visible and the transitions of the newest one. Reads only: never moves or comments."""
+    out = {"ok": False, "account": "", "project_found": False, "issues_seen": 0, "transitions": [], "error": ""}
+    cfg = tickets_config()
+    token, _ = jira_client.read_token(cco.ORCH)
+    if client is None:
+        missing = [m for m in tickets_missing(cfg, token) if m in ("site", "email", "token")]
+        if missing:
+            out["error"] = "missing: " + ", ".join(missing)
+            return out
+        try:
+            client = jira_client.JiraClient(cfg["site"], cfg["email"], token, api_base=cfg["api_base"] or None)
+        except ValueError as exc:
+            out["error"] = str(exc)
+            return out
+    try:
+        out["account"] = client.myself().get("displayName") or ""
+        if not cfg["project_key"]:
+            out["error"] = "connected, but project_key is not set"
+            return out
+        issues = client.search(f"project = {cfg['project_key']} ORDER BY created DESC", ["summary", "status"], max_total=5)
+        out["project_found"], out["issues_seen"] = True, len(issues)
+        first = next((i["key"] for i in issues if isinstance(i, dict) and isinstance(i.get("key"), str)
+                      and TICKET_KEY.fullmatch(i["key"])), None)
+        if first:
+            out["transitions"] = [(m.get("to") or {}).get("name") or m.get("name") or "" for m in client.transitions(first)]
+    except jira_client.JiraError as exc:
+        out["error"] = str(exc.reason)
+        return out
+    out["ok"] = True
+    return out
+
+
+def _release_ticket(st, key, now):
+    """ticket_watch.release as (ok, reason): (True, "") once the ticket is forgotten, (False, "not tracked"), or
+    (False, why) for a ticket still in work, which holds the agent copy until its run is stopped."""
+    t = (st.get("tickets") or {}).get(key)
+    if t is None:
+        return False, "not tracked"
+    if t.get("state") in ticket_watch.ACTIVE:
+        return False, f"{key} is still in work ({t.get('state')}): stop its run in the dashboard first"
+    result = ticket_watch.release(st, key, now)
+    if isinstance(result, tuple):
+        return bool(result[0]), str(result[1] or "")
+    return (True, "") if result else (False, "not tracked")
+
+
+def tickets_release(body):
+    """POST /api/tickets/release {"key"}: forget a ticket in review or needing a person, so it is picked up again once
+    it is back in To Do. 404 for an unknown key, 409 for a ticket still in work."""
+    key = body.get("key")
+    if not isinstance(key, str) or not TICKET_KEY.fullmatch(key):
+        raise ValueError("key must be a Jira ticket key such as LANE-1")
+    with _tickets_held():
+        path = tickets_state_path()
+        st = ticket_watch.load_state(path)
+        run_ids = list((st["tickets"].get(key) or {}).get("run_ids") or [])
+        ok, reason = _release_ticket(st, key, datetime.now().astimezone())
+        if not ok:
+            if reason == "not tracked":
+                raise KeyError(key)
+            raise Conflict(reason)
+        kept = [r for r in st["watcher"].get("released_runs") or [] if isinstance(r, str)]
+        # never adopted again (_tickets_adopt), even if a person continues one by hand
+        st["watcher"]["released_runs"] = (kept + [r for r in run_ids if r not in kept])[-TICKETS_RELEASED_KEPT:]
+        ticket_watch.save_state(path, st)
+    return {"released": key}
+
+
+def tickets_alerts_ack(body):
+    """POST /api/tickets/alerts/ack {"id": 3} or {"id": "all"}; returns the alerts still showing."""
+    target = body.get("id")
+    if target != "all":
+        if isinstance(target, bool) or not isinstance(target, (int, str)) or not str(target).strip().isdigit():
+            raise ValueError('id must be the number of an alert, or "all"')
+        target = int(target)
+    with _tickets_held():
+        path = tickets_state_path()
+        st = ticket_watch.load_state(path)
+        hits = [a for a in st["alerts"] if target == "all" or a["id"] == target]
+        if target != "all" and not hits:
+            raise KeyError(f"alert {target}")
+        for a in hits:
+            a["acked"] = True
+        ticket_watch.save_state(path, st)
+    return {"alerts": [a for a in reversed(st["alerts"]) if not a["acked"]]}
+
+
+# ---------------------------------------------------------------- presentation mode
+# While it is on (settings "presentation"), only these GET routes answer, and every answer but /api/team goes through
+# the presenter's scrub. Everything else under /api/ is refused with 403, including any route added later until it is
+# listed here. Decisions, route by route:
+#   /api/projects   allowed: configured projects only, by alias and opaque id; also the header's usage chips (limits)
+#   /api/project    allowed: masked detail of a presentation id
+#   /api/board      allowed: the plan board of a presentation id (client boards built with hide_text)
+#   /api/settings   allowed: switches and numbers only; the page needs it to show and turn off the toggle
+#   /api/roles      allowed: the header's Models panel (role models and fixed help text, no project data)
+#   /api/team       allowed: fictional demo data, scrubbed but example.com addresses spared (demo_scrubber); "~" paths
+#   /api/tickets    allowed: the ticket watcher's view through demo_scrubber (home folded to "~", e-mail addresses other
+#                   than example.com ones hidden, never_show words hidden in strings and keys); it never holds the token
+#   /api/session    403: prompts, tool calls and file paths of a session
+#   /api/run        403: a run's task text and messages
+#   /api/activity   403: the live view (files, diffs, commands)
+#   /api/git        403: the session's repo tree and diffs
+#   /api/attachment 403: a run's images
+# POST answers only /api/settings, /api/team/* (every Bot team button but the run buttons), /api/run/start for a bot
+# team run, and the ticket watcher's Check now and On/Off (see present_post_allowed); their answers and error texts go
+# through demo_scrubber. Ticket settings, Test connection, Release and alert acks are 403. The static page itself is
+# unaffected.
+PRESENT_GET = ("/api/projects", "/api/project", "/api/board", "/api/settings", "/api/roles", "/api/team",
+               "/api/tickets")
+PRESENT_TICKET_POSTS = ("/api/tickets/check", "/api/tickets/toggle")
+PRESENT_HIDDEN = "Hidden in presentation mode"
+PRESENT_FAILED = "Something went wrong (the details are hidden in presentation mode)"
+PRESENT_UNREADABLE = ("The presentation setting in ~/.claude/orchestrator/config.json could not be read, so the dashboard "
+                      "shows nothing. Fix the file (or set presentation to true or false), then refresh.")
+
+
+def present_post_allowed(path, body):
+    """True when a POST may run in presentation mode. /api/run/start only when the parsed body starts a bot team run
+    (the Bot team view's run buttons send {"kind": "team", "job": ...}): start_run hands exactly that body to
+    start_team_run, which ignores any project folder in it, so no project run can start this way."""
+    if path == "/api/settings" or path.startswith("/api/team/") or path in PRESENT_TICKET_POSTS:
+        return True
+    return path == "/api/run/start" and isinstance(body, dict) and body.get("kind") == "team"
+
+
+def presented_project(p, ident):
+    """(config label, dashboard project name) behind a presentation id; KeyError("project") for anything else.
+
+    resolve() gives the config's spelling of the folder: it matches the dashboard label case-insensitively, and the
+    first match in list_projects order is the row p.projects() kept for that id."""
+    label = p.resolve(ident)
+    if label is not None:
+        for row in list_projects()["projects"]:
+            if str(row.get("label") or "").lower() == label.lower():
+                return label, row["name"]
+    raise KeyError("project")
+
+
+def presented_detail(p, ident):
+    label, name = presented_project(p, ident)
+    return p.detail(project_detail(name), label)
+
+
+def presented_board(p, ident, plan=None):
+    """The board of a presentation id. plan: a plan name as presented_detail lists it ("task-<n>" for a client
+    project), else the newest. A client project's board is built with hide_text, and every board is scrubbed."""
+    label, name = presented_project(p, ident)
+    cwd, _ = project_home(name)
+    files = plan_files(os.path.basename(cwd.rstrip("\\/")))[:DETAIL_PLANS]  # the list detail() numbered its plans in
+    if plan:
+        if BAD_PLAN_NAME.search(plan):
+            raise KeyError("plan")
+        path = checked_plan(p.plan_file(label, plan, files))
+    else:
+        path = checked_plan(files[0] if files else None)
+    return p.board(read_board(path, hide_text=not p.public(label)["show_titles"]), label)
+
+
+def fold_home(obj):
+    """Deep copy of a JSON-like value with the home folder's path, anywhere in a string or a key, written as "~"
+    (also with "/" or JSON-doubled backslashes between its parts)."""
+    home = os.path.normpath(HOME).rstrip("\\/")
+    if len(home) < 3:
+        return obj
+    variants = {home.replace("/", "\\"), home.replace("\\", "/"), home.replace("/", "\\").replace("\\", "\\\\")}
+    pattern = re.compile("(?:" + "|".join(re.escape(v) for v in sorted(variants, key=len, reverse=True)) + r")(?![\w.-])",
+                         re.I)  # "(?!...)": a sibling folder whose name only starts like the user's is not home
+
+    def walk(o):
+        if isinstance(o, str):
+            return pattern.sub("~", o)
+        if isinstance(o, dict):
+            return {walk(k) if isinstance(k, str) else k: walk(v) for k, v in o.items()}
+        if isinstance(o, (list, tuple)):
+            return [walk(v) for v in o]
+        return o
+    return walk(obj)
+
+
+# showcase.EMAIL, except addresses at the demo's domain (example.com and its subdomains): the demo deals' recipients
+DEMO_EMAIL = re.compile(r"[\w.+-]+@(?!(?:[\w-]+\.)*example\.com(?![\w.-]))[\w-]+(?:\.[\w-]+)+", re.I)
+
+
+def demo_scrubber(cfg=None):
+    """The scrub for presentation mode's /api/team and for the POSTs it allows: home paths folded to "~", then every
+    string that hits the showcase deny list -> "(hidden)" and every key that hits it dropped. The e-mail rule spares
+    example.com addresses only, so the demo's fictional recipients stay visible and a real address a bot writes does
+    not. cfg: the loaded showcase config; None (showcase.json cannot be read) keeps only the home folder, user name,
+    drive path and e-mail rules."""
+    p = present.Presenter(cfg or {"projects": [], "never_show": []}, HOME)
+    p.deny = [(reason, DEMO_EMAIL if pattern is showcase.EMAIL else pattern) for reason, pattern in p.deny]
+    return lambda obj: p.scrub(fold_home(obj))
+
+
+def presentation_state():
+    """Config "presentation": True or False; None when config.json cannot be read or the value is not true/false.
+    None is not "off": every /api/ route but /api/settings then answers a generic error, so nothing unmasked slips out,
+    and the settings stay reachable to fix it."""
+    try:
+        value = cco.installed_config().get("presentation", False)
+    except Exception:
+        return None
+    return value if isinstance(value, bool) else None
+
+
+def present_error(exc):
+    """What a failed Presenter.load may say to the page (PresentError messages never echo names or paths)."""
+    return str(exc) if isinstance(exc, present.PresentError) else "Presentation mode could not read showcase.json"
+
+
 # ---------------------------------------------------------------- HTTP
 
 class Handler(BaseHTTPRequestHandler):
@@ -2520,8 +4030,52 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(404, {"error": f"not found: {exc}"})
         except ValueError as exc:
             self.reply(400, {"error": str(exc)})
+        except Conflict as exc:
+            self.reply(409, {"error": str(exc)})
         except Exception as exc:
             self.reply(500, {"error": repr(exc)})
+
+    def handle_presented(self, fn, clean, echo=True):
+        """handle_api for presentation mode: the answer and every error text go through `clean`; an unexpected error
+        says nothing about itself. echo=False (showcase.json is unreadable, so the deny list is unknown): every error is
+        the generic 500."""
+        try:
+            body = fn()
+        except Exception as exc:
+            if echo and isinstance(exc, (KeyError, FileNotFoundError)):
+                return self.reply(404, {"error": clean(f"not found: {exc}")})
+            if echo and isinstance(exc, ValueError):
+                return self.reply(400, {"error": clean(str(exc))})
+            return self.reply(500, {"error": PRESENT_FAILED})
+        self.reply(200, clean(body))
+
+    def presented_get(self, path, q):
+        """A GET under /api/ while presentation mode is on: PRESENT_GET only; errors never echo a name or a path."""
+        if path not in PRESENT_GET:
+            return self.reply(403, {"error": PRESENT_HIDDEN})
+        try:
+            p = present.Presenter.load(cco.ORCH, HOME)  # per request: a small file, and an edit applies at once
+        except Exception as exc:  # fail closed; the settings still answer, so the page can turn the mode off
+            if path == "/api/settings":
+                return self.handle_presented(lambda: dict(settings(), presentation_error=present_error(exc)),
+                                             demo_scrubber(), echo=False)
+            return self.reply(503, {"error": present_error(exc)})
+        if path == "/api/team":
+            return self.handle_presented(lambda: team_state(q.get("run")), demo_scrubber(p.cfg))
+        if path == "/api/tickets":
+            return self.handle_presented(lambda: tickets_view(presenter=p), demo_scrubber(p.cfg))
+        views = {"/api/projects": lambda: p.projects(list_projects()),
+                 "/api/project": lambda: presented_detail(p, q.get("name")),
+                 "/api/board": lambda: presented_board(p, q.get("name"), q.get("plan")),
+                 "/api/settings": lambda: p.scrub(settings()),
+                 "/api/roles": lambda: p.scrub(roles_state())}
+        try:
+            body = views[path]()
+        except (KeyError, FileNotFoundError):
+            return self.reply(404, {"error": "not found"})
+        except Exception:
+            return self.reply(500, {"error": PRESENT_FAILED})
+        self.reply(200, body)
 
     def do_GET(self):
         if not self.allowed_host():
@@ -2531,6 +4085,12 @@ class Handler(BaseHTTPRequestHandler):
         if u.path == "/":
             with open(os.path.join(cco.REPO, "ui", "index.html"), "rb") as f:
                 return self.reply(200, f.read().replace(b"__TOKEN__", TOKEN.encode()), "text/html; charset=utf-8")
+        if u.path.startswith("/api/"):
+            state = presentation_state()
+            if state is None and u.path != "/api/settings":
+                return self.reply(500, {"error": PRESENT_UNREADABLE})
+            if state:
+                return self.presented_get(u.path, q)
         if u.path == "/api/attachment":
             try:
                 data, ctype = attachment(q.get("id"), q.get("name"))
@@ -2540,6 +4100,7 @@ class Handler(BaseHTTPRequestHandler):
         routes = {
             "/api/projects": list_projects,
             "/api/project": lambda: project_detail(q["name"]),
+            "/api/board": lambda: plan_board(q["name"], q.get("plan")),
             "/api/session": lambda: session_detail(q["name"], q["id"]),
             "/api/run": lambda: run_detail(q["id"], int(q.get("since", 0))),
             "/api/roles": roles_state,
@@ -2547,6 +4108,7 @@ class Handler(BaseHTTPRequestHandler):
             "/api/activity": lambda: activity(q["session"], int(q["since"]) if q.get("since", "").isdigit() else 0),
             "/api/git": lambda: git_tree(q["session"]),
             "/api/team": lambda: team_state(q.get("run")),
+            "/api/tickets": tickets_view,
         }
         if u.path not in routes:
             return self.reply(404, {"error": "no such route"})
@@ -2570,11 +4132,27 @@ class Handler(BaseHTTPRequestHandler):
                   "/api/queue/move": queue_move, "/api/team/decide": team_decide, "/api/team/reseed": team_reseed,
                   "/api/team/schedule": team_schedule_set, "/api/team/schedule/fire": team_schedule_fire,
                   "/api/team/alerts/ack": team_alerts_ack, "/api/team/escalations/resolve": team_resolve_escalation,
-                  "/api/team/calls/done": team_call_done}
+                  "/api/team/calls/done": team_call_done, "/api/tickets/settings": tickets_save_settings,
+                  "/api/tickets/toggle": tickets_toggle, "/api/tickets/check": tickets_check,
+                  "/api/tickets/test": tickets_test, "/api/tickets/release": tickets_release,
+                  "/api/tickets/alerts/ack": tickets_alerts_ack}
         path = urlparse(self.path).path
+        state = presentation_state()
+        if state is None and path != "/api/settings":
+            return self.reply(500, {"error": PRESENT_UNREADABLE})
+        if state and not present_post_allowed(path, body):
+            return self.reply(403, {"error": PRESENT_HIDDEN})
         if path not in routes:
             return self.reply(404, {"error": "no such route"})
-        self.handle_api(lambda: routes[path](body))
+        if not state:
+            return self.handle_api(lambda: routes[path](body))
+        try:
+            cfg = present.Presenter.load(cco.ORCH, HOME).cfg
+        except Exception as exc:  # fail closed, but presentation mode can still be turned off
+            if path != "/api/settings":
+                return self.reply(503, {"error": present_error(exc)})
+            cfg = None
+        self.handle_presented(lambda: routes[path](body), demo_scrubber(cfg), echo=cfg is not None)
 
 
 class Server(ThreadingHTTPServer):
@@ -2608,6 +4186,7 @@ def serve(port=8765, open_browser=True):
     threading.Thread(target=queue_loop, daemon=True).start()
     if team_config()["scheduler"]:  # bot team schedules: started here only, never on import
         threading.Thread(target=scheduler_loop, daemon=True).start()
+    threading.Thread(target=tickets_loop, daemon=True).start()  # always: it does nothing until tickets.enabled is on
     print(f"Orchestrator dashboard on {url}  (close this window or press Ctrl+C to stop)")
     if open_browser:
         webbrowser.open(url)

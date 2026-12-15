@@ -31,5 +31,31 @@
       {"id": "morning-sweep", "name": "Morning pipeline sweep", "job": "sweep", "days": "mon-fri", "time": "08:30",
        "tz": "Australia/Brisbane", "enabled": false}
     ]
+  },
+  "tickets": {
+    "enabled": false,
+    "source": "jira",
+    "site": "",
+    "api_base": "",
+    "email": "",
+    "project_key": "",
+    "label": "agent",
+    "allowed_reporters": [],
+    "target_path": "",
+    "worktree_path": "",
+    "base_branch": "",
+    "mode": "full",
+    "permission_mode": "auto",
+    "planner_model": "",
+    "planner_effort": "",
+    "commit_steps": true,
+    "transitions": {"start": "In Progress", "review": "In Review", "blocked": ""},
+    "poll_seconds": 60,
+    "max_parallel": 1,
+    "max_tickets_per_day": 6,
+    "daily_budget_usd": 10.0,
+    "run_budget_usd": 3.0,
+    "notify": true,
+    "setup_command": ""
   }
 }
